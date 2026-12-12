@@ -53,6 +53,13 @@
     <string name="settings_fov_hint">100% shows exactly what the lens geometry says. Lower values zoom in and make text easier to read. 80% is the default.</string>
     <string name="settings_floor">Height (floor) mode</string>
     <string name="settings_floor_hint">How your head height is worked out when ARCore is on.</string>
+    <string name="settings_passthrough">Passthrough camera picture size</string>
+    <string name="settings_passthrough_hint">Only used when Passthrough is turned on in the ALVR dashboard (Video), and needs ARCore. 100% is about the real size. Higher makes the camera picture bigger, so it fills more of the view and shows less of the room; lower makes it smaller.</string>
+    <string name="settings_passthrough_shift">Passthrough camera picture position (up / down)</string>
+    <string name="settings_passthrough_shift_centered">Centered</string>
+    <string name="settings_passthrough_shift_down">Lowered %1$.1f%%</string>
+    <string name="settings_passthrough_shift_up">Raised %1$.1f%%</string>
+    <string name="settings_passthrough_shift_hint">Moves only the camera picture, not the game. The camera sits near the top of the phone, so the picture can look too high: move the slider to the right to lower it. The percentage is of the height of one eye\'s image.</string>
     <string name="settings_upscaling">Sharpen low-resolution streams (upscaling)</string>
     <string name="settings_upscaling_hint">Only does something when the stream resolution set in the dashboard is smaller than the screen. Costs some GPU time: turn it off on slow phones if the picture feels laggy.</string>
     <string name="settings_low_latency">Low-latency video decoding</string>

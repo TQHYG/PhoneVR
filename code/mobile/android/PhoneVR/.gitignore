@@ -54,3 +54,4 @@ arcore-android-sdk-main/
 *.orig
 *.rej
 signing.properties
+wgpu-hal-29.0.4/
