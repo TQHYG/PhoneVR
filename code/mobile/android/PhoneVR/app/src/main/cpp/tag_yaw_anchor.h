@@ -187,6 +187,7 @@ private:
         std::vector<MarkerDetection> dets;
         std::vector<Sighting> good;
         int seen = 0, notStill = 0, rejectedTilt = 0, rejectedUpright = 0, frames = 0;
+        double uprightMin = 1e9, uprightMax = -1, minSpeed = 1e9, camElevDeg = 0;
         auto deadline = Clock::now() + std::chrono::duration<double>(cfg_.burstSec + 2.0);
         auto measureStart = Clock::time_point::max();
 
@@ -209,6 +210,7 @@ private:
                     d.sizePx >= cfg_.minSizePx) { m = &d; break; }
             if (!m) continue;
             seen++;
+            minSpeed = std::min(minSpeed, std::min(filter_->rawState().speedDps, 1e9));
             if (!s0.valid || !s1.valid || s0.epoch != s1.epoch || (hasRef_ && s0.epoch != refEpoch_) ||
                 s0.speedDps > cfg_.maxStillDps || s1.speedDps > cfg_.maxStillDps ||
                 tagyaw::angleBetweenDeg(s0.q, s1.q) > cfg_.maxMoveDuringFrameDeg) {
@@ -230,6 +232,13 @@ private:
                     tagyaw::tagInWorld(s0.q, Rhc, p.R, Rwt);
                     double up = tagyaw::tagUprightErrorDeg(Rwt);
                     if (up < bestUp) { bestUp = up; for (int i = 0; i < 9; i++) best.Rwt[i] = Rwt[i]; have = true; }
+                }
+                if (have) {
+                    uprightMin = std::min(uprightMin, bestUp);
+                    uprightMax = std::max(uprightMax, bestUp);
+                    double ax[3];
+                    tagyaw::cameraAxisWorld(s0.q, Rhc, ax);
+                    camElevDeg = deg(std::asin(std::max(-1.0, std::min(1.0, ax[1]))));
                 }
                 if (have && bestUp > cfg_.maxReferenceUprightDeg) { rejectedUpright++; continue; }
                 refEpochCandidate_ = s0.epoch;
@@ -264,6 +273,9 @@ private:
         if ((int) good.size() < cfg_.minFrames) {
             logi("burst: %d frames, tag %d in %d, %d not still, %d tilted, %d not upright -> only %d usable (need %d)",
                  frames, cfg_.tagId, seen, notStill, rejectedTilt, rejectedUpright, (int) good.size(), cfg_.minFrames);
+            if (uprightMax >= 0)
+                logi("  diag: tag 'down' axis is %.0f..%.0f deg from world down (need <= %.0f for a wall tag; a tag lying flat gives ~90), camera elevation %.0f deg, head speed now %.1f deg/s",
+                     uprightMin, uprightMax, cfg_.maxReferenceUprightDeg, camElevDeg, minSpeed);
             return false;
         }
 
