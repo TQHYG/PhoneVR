@@ -40,6 +40,9 @@ public:
         thread_ = std::thread([this] { run(); });
     }
 
+    // +1 / -1: which way device +x points in the headset (needed to know where the camera looks)
+    int sign() const { return sign_; }
+
     void stop() {
         if (!running_.exchange(false)) return;
         if (thread_.joinable()) thread_.join();
@@ -57,7 +60,7 @@ private:
 
     // Mapping state (sensor thread only)
     bool mapKnown_ = false;
-    int sign_ = 1;       // +1: device +x points up; -1: points down
+    std::atomic<int> sign_{1};  // +1: device +x points up; -1: points down
     int flipCount_ = 0;  // consecutive accelerometer samples that disagree with sign_
 
     static void logi(const char *msg, double a = 0, double b = 0) {

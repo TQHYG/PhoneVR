@@ -6,9 +6,12 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <utility>
 #include <vector>
 
 #include "apriltag.h"
+#include "apriltag_pose.h"
 #include "tag36h11.h"
 
 namespace phonevr {
@@ -20,7 +23,52 @@ struct MarkerDetection {
     float sizePx = 0;              // mean edge length in pixels
     float margin = 0;              // AprilTag decision margin (bigger = more certain)
     int hamming = 0;               // corrected bit errors
+    double H[9] = {};              // AprilTag homography (row-major), needed for pose estimation
 };
+
+// Pose of a detected tag in the camera optical frame (x right, y down, z forward, as in OpenCV).
+// R is tag_to_camera, row-major. The tag frame is AprilTag's: x right, y down, z INTO the tag
+// (away from a viewer facing it). Two candidate solutions: a square seen from a distance has a
+// planar ambiguity. `err` is the object-space error, HUGE_VAL if the solution doesn't exist.
+struct TagPose {
+    double R[9];
+    double t[3];
+    double err = HUGE_VAL;
+    bool valid = false;
+};
+
+inline void estimateTagPoses(const MarkerDetection &m, double tagSizeM, double fx, double fy,
+                             double cx, double cy, TagPose out[2]) {
+    out[0] = TagPose();
+    out[1] = TagPose();
+    apriltag_detection_t det;
+    std::memset(&det, 0, sizeof det);
+    for (int i = 0; i < 4; i++) { det.p[i][0] = m.corners[i][0]; det.p[i][1] = m.corners[i][1]; }
+    det.c[0] = m.centre[0];
+    det.c[1] = m.centre[1];
+    double hcopy[9];
+    for (int i = 0; i < 9; i++) hcopy[i] = m.H[i];
+    det.H = matd_create_data(3, 3, hcopy);
+    apriltag_detection_info_t info = {&det, tagSizeM, fx, fy, cx, cy};
+    apriltag_pose_t p1 = {nullptr, nullptr}, p2 = {nullptr, nullptr};
+    double e1 = HUGE_VAL, e2 = HUGE_VAL;
+    estimate_tag_pose_orthogonal_iteration(&info, &e1, &p1, &e2, &p2, 50);
+    apriltag_pose_t *ps[2] = {&p1, &p2};
+    double es[2] = {e1, e2};
+    for (int k = 0; k < 2; k++) {
+        if (ps[k]->R && ps[k]->t) {
+            for (int i = 0; i < 9; i++) out[k].R[i] = ps[k]->R->data[i];
+            for (int i = 0; i < 3; i++) out[k].t[i] = ps[k]->t->data[i];
+            out[k].err = es[k];
+            out[k].valid = true;
+        }
+        if (ps[k]->R) matd_destroy(ps[k]->R);
+        if (ps[k]->t) matd_destroy(ps[k]->t);
+    }
+    matd_destroy(det.H);
+    // best first
+    if (out[1].valid && (!out[0].valid || out[1].err < out[0].err)) std::swap(out[0], out[1]);
+}
 
 class MarkerDetector {
 public:
@@ -75,6 +123,7 @@ public:
             m.sizePx = perimeter / 4.f;
             m.margin = d->decision_margin;
             m.hamming = d->hamming;
+            if (d->H) for (int k = 0; k < 9; k++) m.H[k] = d->H->data[k];
             out.push_back(m);
         }
         apriltag_detections_destroy(dets);

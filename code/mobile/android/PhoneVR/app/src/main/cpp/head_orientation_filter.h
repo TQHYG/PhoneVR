@@ -47,6 +47,18 @@ public:
 
         // Prediction: orientationAt() extrapolates with the latest angular velocity, at most this far
         double maxPredictionSec = 0.1;
+
+        // External yaw correction (tag anchor): applied at most this fast, so it is never visible
+        double maxYawCorrectionRateDps = 0.3;
+    };
+
+    // Snapshot for the tag anchor: the filter's own world frame (no recenter offset, no prediction).
+    struct RawState {
+        Quatd q;             // world_from_head
+        double speedDps;     // smoothed angular speed (~0.3 s time constant)
+        uint32_t epoch;      // changes whenever the world frame restarts (init / reset)
+        double pendingYawRad;// yaw correction queued but not yet applied
+        bool valid;
     };
 
     struct Diagnostics {
@@ -74,6 +86,9 @@ public:
             lastTs_ = timestampNs;
             initialised_ = true;
             recenterLocked();
+            epoch_++;
+            pendingYaw_ = 0;
+            speedDps_ = 1e3;  // unknown: not still until proven
             return;
         }
         double dt = (double) (timestampNs - lastTs_) * 1e-9;
@@ -87,6 +102,11 @@ public:
         double wy = gy - bias_.b[1];
         double wz = gz - bias_.b[2];
         rateX_ = wx; rateY_ = wy; rateZ_ = wz;  // for prediction (bias-corrected, no accel term)
+        {
+            double sp = std::sqrt(wx * wx + wy * wy + wz * wz) * 180.0 / M_PI;
+            double a = 1.0 - std::exp(-dt / 0.3);
+            speedDps_ += a * (sp - speedDps_);
+        }
 
         // "up" in the head frame = second row of the rotation matrix
         double vx = 2.0 * (qx_ * qy_ + qw_ * qz_);
@@ -117,6 +137,36 @@ public:
         double nz = qz_ + h * (qw_ * wz + qx_ * wy - qy_ * wx);
         double inv = 1.0 / std::sqrt(nw * nw + nx * nx + ny * ny + nz * nz);
         qw_ = nw * inv; qx_ = nx * inv; qy_ = ny * inv; qz_ = nz * inv;
+
+        // slow external yaw correction: q = Ry(step) (x) q
+        if (pendingYaw_ != 0.0) {
+            double maxStep = cfg_.maxYawCorrectionRateDps * M_PI / 180.0 * dt;
+            double step = std::clamp(pendingYaw_, -maxStep, maxStep);
+            pendingYaw_ -= step;
+            double q[4] = {qw_, qx_, qy_, qz_}, r[4];
+            mul2(std::cos(step / 2), 0.0, std::sin(step / 2), 0.0, q, r);
+            double n = 1.0 / std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+            qw_ = r[0] * n; qx_ = r[1] * n; qy_ = r[2] * n; qz_ = r[3] * n;
+        }
+    }
+
+    // Queue a rotation of the filter's world frame about up (positive = counter-clockwise seen
+    // from above, i.e. Ry(+rad)). Applied gradually, at most maxYawCorrectionRateDps. A new call
+    // adds to whatever is still pending.
+    void addYawCorrection(double rad) {
+        std::lock_guard<std::mutex> lock(m_);
+        pendingYaw_ += rad;
+    }
+
+    RawState rawState() const {
+        std::lock_guard<std::mutex> lock(m_);
+        RawState r;
+        r.q = {qx_, qy_, qz_, qw_};
+        r.speedDps = speedDps_;
+        r.epoch = epoch_;
+        r.pendingYawRad = pendingYaw_;
+        r.valid = initialised_;
+        return r;
     }
 
     bool ready() const {
@@ -158,6 +208,8 @@ public:
         ow_ = 1; oy_ = 0;
         eIntX_ = eIntY_ = eIntZ_ = 0;
         rateX_ = rateY_ = rateZ_ = 0;
+        pendingYaw_ = 0;
+        speedDps_ = 1e3;
     }
 
     // rad/s. Can be saved per device and restored to skip the warm-up.
@@ -315,6 +367,9 @@ private:
     double ax_ = 0, ay_ = 0, az_ = 0;
     double eIntX_ = 0, eIntY_ = 0, eIntZ_ = 0;
     double rateX_ = 0, rateY_ = 0, rateZ_ = 0;
+    double pendingYaw_ = 0;   // rad still to be applied
+    double speedDps_ = 1e3;   // smoothed angular speed
+    uint32_t epoch_ = 0;
 };
 
 }  // namespace phonevr

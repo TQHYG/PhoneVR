@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "head_sensor_source.h"
+#include "camera_luma_source.h"
 #include "marker_spike.h"
+#include "tag_yaw_anchor.h"
 #include "neck_model.h"
 #include "passthrough_compositor.h"
 #include "utils.h"
@@ -175,7 +177,17 @@ constexpr bool HEAD_FILTER_DEBUG_LOG = true;
 // Opens the back camera and runs AprilTag detection, logging speed and detections only (logcat
 // tag PhoneVR_MarkerSpike). Does not affect tracking. Needs ARCore OFF (both want the camera) and
 // the Camera permission.
-constexpr bool MARKER_SPIKE_ENABLED = true;
+// Off now that the tag anchor (below) uses the camera; switch on for speed/detection diagnostics.
+constexpr bool MARKER_SPIKE_ENABLED = false;
+
+// ---- Tag yaw anchor (experimental, 3DoF without ARCore) ----
+// Removes the slow yaw drift by glancing at one printed AprilTag every ~30 s. Stick tag36h11 id 0
+// (8 cm black square) upright on a wall / monitor in front of the seat and look at it when the app
+// starts; the first clean sighting becomes the reference. Needs ARCore OFF and the Camera
+// permission. Logcat tag: PhoneVR_TagAnchor.
+constexpr bool TAG_ANCHOR_ENABLED = true;
+constexpr int TAG_ID = 0;
+constexpr double TAG_SIZE_M = 0.08;  // black square edge to edge; only roughly needed
 
 // ---- Neck model (seated 3DoF) ----
 // Without ARCore there is no position, so the view is glued to one point. With this on, pitching
@@ -239,6 +251,7 @@ struct NativeContext {
     phonevr::HeadOrientationFilter headFilter;
     phonevr::HeadSensorSource headSensors;
     phonevr::MarkerSpike markerSpike;
+    phonevr::TagYawAnchorT<phonevr::CameraLumaSource> tagAnchor;
     float neckLastYawRad = 0.f;  // heading held while looking straight up/down; under poseMutex
     CardboardLensDistortion *lensDistortion = nullptr;
     CardboardDistortionRenderer *distortionRenderer = nullptr;
@@ -1132,6 +1145,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_destro
     alvr_destroy_opengl();
     alvr_destroy();
 
+    CTX.tagAnchor.stop();
     CTX.headSensors.stop();
     CTX.markerSpike.stop();
     CardboardHeadTracker_destroy(CTX.headTracker);
@@ -1172,6 +1186,10 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_resume
     if (MARKER_SPIKE_ENABLED && !CTX.arcoreEnabled) {
         CTX.markerSpike.start();
     }
+    if (TAG_ANCHOR_ENABLED && USE_OWN_HEAD_FILTER && !CTX.arcoreEnabled) {
+        // (the reference is dropped by the anchor whenever the filter restarts)
+        CTX.tagAnchor.start(&CTX.headFilter, [] { return CTX.headSensors.sign(); });
+    }
 
     if (!ARCORE_START_AFTER_VIDEO) {
         startARCoreSession("app resumed");
@@ -1204,6 +1222,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_pauseN
     }
 
     CardboardHeadTracker_pause(CTX.headTracker);
+    CTX.tagAnchor.stop();
     CTX.headSensors.stop();
     CTX.markerSpike.stop();
 
