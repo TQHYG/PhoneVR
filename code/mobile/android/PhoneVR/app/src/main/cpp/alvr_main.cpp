@@ -2,6 +2,7 @@
 #include "arcore_c_api.h"
 #include "cardboard.h"
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <EGL/egl.h>
 #include <algorithm>
 #include <android/log.h>
@@ -17,6 +18,7 @@
 
 #include "head_sensor_source.h"
 #include "neck_model.h"
+#include "passthrough_compositor.h"
 #include "utils.h"
 
 
@@ -179,6 +181,30 @@ constexpr bool NECK_MODEL_ENABLED = true;
 constexpr float NECK_EYE_UP_M = 0.09f;
 constexpr float NECK_EYE_FORWARD_M = 0.08f;
 
+// ---- Passthrough (camera behind the streamed picture) ----
+// Turned on and off, and tuned, from the ALVR dashboard (Video > Passthrough). When it is on, the
+// rear camera image (taken from the ARCore session, so ARCore must be on and running) is shown
+// behind the stream wherever the stream is transparent. See passthrough_compositor.h.
+// Blend mode gives one constant transparency for the whole picture; the chroma key modes make
+// only the key colour transparent.
+constexpr bool PASSTHROUGH_ENABLED = true;
+// Field of view of the camera image along its long side, in degrees. Only used until ARCore has
+// reported the camera's real field of view (ArCamera_getTextureIntrinsics), or if it never does.
+constexpr float PASSTHROUGH_CAMERA_HFOV_DEG = 65.0f;
+// Magnification of the camera picture in the headset, on top of its true size: 1.0 makes
+// the camera picture the size the real room would have, 1.2 makes it 20% bigger (so the
+// camera shows less of the room, and fills more of the view). The screen and lenses are not
+// calibrated, so true size is only approximate; tune this to taste.
+// Default; the app's Settings screen can change it (see setPassthroughNative).
+constexpr float PASSTHROUGH_ZOOM = 1.0f;
+// Moves the camera picture down by this fraction of the eye image's height (negative moves it
+// up). The camera sits near the top edge of the phone, so the picture can look too high.
+// Default; the app's Settings screen can change it (see setPassthroughNative).
+constexpr float PASSTHROUGH_SHIFT_DOWN = 0.0f;
+// What the phone's screen does to ARCore's rotation: Surface.ROTATION_90 (1) for the usual
+// landscape. The Java side passes the real value (setDisplayRotationNative).
+constexpr int DEFAULT_DISPLAY_ROTATION = 1;
+
 // ---- ARCore head height ----
 // How the vertical position is derived:
 //   0 = relative to where ARCore started (height starts at 0, as in the earlier builds).
@@ -229,8 +255,22 @@ struct NativeContext {
     // Mode 2: how far above the floor ARCore's origin is, eased toward the measured value.
     float floorOffsetM = ARCORE_ASSUMED_START_HEIGHT_M;
     uint64_t lastFloorBlendNs = 0;
-    GLuint arTexture = 0;
+    GLuint arTexture = 0;  // GL_TEXTURE_EXTERNAL_OES: ARCore writes the camera image into it
     std::mutex arMutex;
+    // Camera image for passthrough (render thread only).
+    int displayRotation = DEFAULT_DISPLAY_ROTATION;
+    bool displayGeometrySet = false;
+    bool cameraFrameValid = false;   // a camera frame has been written to arTexture
+    float cameraUv[4][2] = {};       // see PassthroughParams::cameraUv
+    ArCameraIntrinsics *arIntrinsics = nullptr;
+    // Tangent of half the camera image's field of view along its long and short side, as
+    // reported by ARCore. 0 until known.
+    float cameraHalfTanLong = 0.f;
+    float cameraHalfTanShort = 0.f;
+    phonevr::PassthroughCompositor passthrough;
+    float passthroughZoom = PASSTHROUGH_ZOOM;
+    float passthroughShiftDown = PASSTHROUGH_SHIFT_DOWN;
+    int lastPassthroughMode = -1;    // for logging changes
 
     // Pose state written by the render thread (updateARCoreTracking) and read by any thread
     // that calls getPose(), for example the input thread. Guarded by poseMutex.
@@ -593,6 +633,30 @@ static void stopARCoreSession(const char *why) {
     info("ARCore: camera session paused (%s)", why);
 }
 
+// Converts a point of the screen as the app draws it (x right, y up, -1 to 1) into the screen
+// coordinates of the phone held in its natural portrait position, for ArFrame_transformCoordinates2d.
+// rotation is Surface.ROTATION_*: the phone turned counter-clockwise by 0, 90, 180, 270 degrees.
+static void portraitFromScreen(int rotation, float x, float y, float *outX, float *outY) {
+    switch (rotation) {
+    case 1:  // ROTATION_90: usual landscape
+        *outX = y;
+        *outY = -x;
+        break;
+    case 2:  // ROTATION_180
+        *outX = -x;
+        *outY = -y;
+        break;
+    case 3:  // ROTATION_270: reverse landscape
+        *outX = -y;
+        *outY = x;
+        break;
+    default:  // ROTATION_0
+        *outX = x;
+        *outY = y;
+        break;
+    }
+}
+
 static void updateARCoreTracking() {
     if (!CTX.arcoreEnabled || CTX.arTexture == 0) {
         return;
@@ -611,7 +675,52 @@ static void updateARCoreTracking() {
     uint64_t nowNs = GetBootTimeNano();
     bool shouldLog = nowNs - lastLogNs >= 1000000000ULL;
 
+    if (!CTX.displayGeometrySet) {
+        // Always tell ARCore the display is in its natural portrait position (rotation 0), which
+        // is also what it assumes when never told. The head pose below comes from
+        // ArCamera_getDisplayOrientedPose(), so any other rotation would turn every pose, and the
+        // fixed phone-to-ARCore alignment of the yaw correction is tuned for rotation 0. The real
+        // screen rotation is handled when looking up the camera image instead (see
+        // portraitFromScreen()). The size only decides how ARCore crops the camera image.
+        ArSession_setDisplayGeometry(CTX.arSession,
+                                     0,
+                                     std::min(CTX.screenWidth, CTX.screenHeight),
+                                     std::max(CTX.screenWidth, CTX.screenHeight));
+        CTX.displayGeometrySet = true;
+    }
+
     ArStatus status = ArSession_update(CTX.arSession, CTX.arFrame);
+    if (status == AR_SUCCESS && PASSTHROUGH_ENABLED) {
+        // Where the corners of the screen are in the camera texture. The mapping is a plain
+        // rotate/flip/crop, so the four corners are enough to look up any point.
+        // The corners of the screen as the app draws it (landscape), written in ARCore's portrait
+        // screen coordinates, since that is the geometry ARCore was given.
+        float kCorners[8];
+        static const float kScreenCorners[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+        for (int i = 0; i < 4; i++) {
+            portraitFromScreen(CTX.displayRotation,
+                               kScreenCorners[2 * i],
+                               kScreenCorners[2 * i + 1],
+                               &kCorners[2 * i],
+                               &kCorners[2 * i + 1]);
+        }
+        float uv[8] = {};
+        ArFrame_transformCoordinates2d(CTX.arSession,
+                                       CTX.arFrame,
+                                       AR_COORDINATES_2D_OPENGL_NORMALIZED_DEVICE_COORDINATES,
+                                       4,
+                                       kCorners,
+                                       AR_COORDINATES_2D_TEXTURE_NORMALIZED,
+                                       uv);
+        for (int i = 0; i < 4; i++) {
+            CTX.cameraUv[i][0] = uv[2 * i];
+            CTX.cameraUv[i][1] = uv[2 * i + 1];
+        }
+        int64_t cameraTimestampNs = 0;
+        ArFrame_getTimestamp(CTX.arSession, CTX.arFrame, &cameraTimestampNs);
+        // The timestamp is 0 while ARCore has no camera image yet.
+        CTX.cameraFrameValid = cameraTimestampNs != 0;
+    }
     if (status != AR_SUCCESS) {
         if (shouldLog) {
             lastLogNs = nowNs;
@@ -622,6 +731,39 @@ static void updateARCoreTracking() {
 
     ArCamera *arCamera = nullptr;
     ArFrame_acquireCamera(CTX.arSession, CTX.arFrame, &arCamera);
+
+    if (PASSTHROUGH_ENABLED) {
+        // The real field of view of the camera image that ARCore puts in the texture. The
+        // intrinsics are for the uncropped, unrotated image, whose long side is the sensor's
+        // long side.
+        if (CTX.arIntrinsics == nullptr) {
+            ArCameraIntrinsics_create(CTX.arSession, &CTX.arIntrinsics);
+        }
+        if (CTX.arIntrinsics != nullptr) {
+            ArCamera_getTextureIntrinsics(CTX.arSession, arCamera, CTX.arIntrinsics);
+            float fx = 0.f, fy = 0.f;
+            int32_t imageW = 0, imageH = 0;
+            ArCameraIntrinsics_getFocalLength(CTX.arSession, CTX.arIntrinsics, &fx, &fy);
+            ArCameraIntrinsics_getImageDimensions(CTX.arSession, CTX.arIntrinsics, &imageW, &imageH);
+            if (fx > 0.f && fy > 0.f && imageW > 0 && imageH > 0) {
+                const float halfTanX = 0.5f * (float) imageW / fx;
+                const float halfTanY = 0.5f * (float) imageH / fy;
+                const bool known = CTX.cameraHalfTanLong > 0.f;
+                CTX.cameraHalfTanLong = std::max(halfTanX, halfTanY);
+                CTX.cameraHalfTanShort = std::min(halfTanX, halfTanY);
+                if (!known) {
+                    info("Passthrough: ARCore camera texture %dx%d, focal length %.1f x %.1f px, "
+                         "field of view %.1f x %.1f degrees (long x short side)",
+                         (int) imageW,
+                         (int) imageH,
+                         fx,
+                         fy,
+                         2.f * std::atan(CTX.cameraHalfTanLong) * 180.f / (float) M_PI,
+                         2.f * std::atan(CTX.cameraHalfTanShort) * 180.f / (float) M_PI);
+                }
+            }
+        }
+    }
 
     ArTrackingState trackingState;
     ArCamera_getTrackingState(CTX.arSession, arCamera, &trackingState);
@@ -934,6 +1076,27 @@ Java_viritualisres_phonevr_ALVRActivity_setStreamFovScaleNative(JNIEnv *, jobjec
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setPassthroughNative(JNIEnv *,
+                                                             jobject,
+                                                             jfloat zoom,
+                                                             jfloat shiftDown) {
+    // Keep them in a sane range whatever was stored.
+    CTX.passthroughZoom = std::min(4.0f, std::max(0.25f, (float) zoom));
+    CTX.passthroughShiftDown = std::min(0.5f, std::max(-0.5f, (float) shiftDown));
+    info("Setting: passthrough zoom %.2f, shift down %.3f of the eye image height",
+         CTX.passthroughZoom,
+         CTX.passthroughShiftDown);
+}
+
+// The screen rotation (Surface.ROTATION_*), for cropping and turning the camera image.
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setDisplayRotationNative(JNIEnv *, jobject, jint rotation) {
+    CTX.displayRotation = (int) rotation;
+    CTX.displayGeometrySet = false;
+    info("Setting: display rotation %d", CTX.displayRotation);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_viritualisres_phonevr_ALVRActivity_setFloorModeNative(JNIEnv *, jobject, jint mode) {
     CTX.heightMode = (mode >= 0 && mode <= 2) ? (int) mode : ARCORE_HEIGHT_MODE;
     info("Setting: ARCore floor/height mode %d", CTX.heightMode);
@@ -974,6 +1137,10 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_destro
         if (CTX.arFloorAnchor != nullptr) {
             ArAnchor_release(CTX.arFloorAnchor);
             CTX.arFloorAnchor = nullptr;
+        }
+        if (CTX.arIntrinsics != nullptr) {
+            ArCameraIntrinsics_destroy(CTX.arIntrinsics);
+            CTX.arIntrinsics = nullptr;
         }
         if (CTX.arFrame != nullptr) {
             ArFrame_destroy(CTX.arFrame);
@@ -1175,8 +1342,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
         }
         EGLCHK("after alvr_resume_opengl (restored)");
 
-        // ARCore needs a GL texture to write camera frames into. We never draw the camera
-        // image, but ARCore requires one. If the GL context was recreated the old texture is
+        // ARCore needs a GL texture to write camera frames into (passthrough draws it). If the
+        // GL context was recreated the old texture is
         // already gone; otherwise delete it so it doesn't leak.
         if (CTX.arcoreEnabled && CTX.arSession != nullptr) {
             if (CTX.arTexture != 0 && !CTX.glContextRecreated) {
@@ -1184,11 +1351,14 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
             }
             GLuint arTextureIds[1] = {0};
             glGenTextures(1, arTextureIds);
-            GL(glBindTexture(GL_TEXTURE_2D, arTextureIds[0]));
-            GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
-            GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
-            GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
-            GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
+            // ARCore requires the camera texture to be an external (OES) texture; with a plain
+            // GL_TEXTURE_2D it cannot bind it itself, and passthrough could not sample it.
+            GL(glBindTexture(GL_TEXTURE_EXTERNAL_OES, arTextureIds[0]));
+            GL(glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
+            GL(glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
+            GL(glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
+            GL(glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
+            CTX.cameraFrameValid = false;
 
             {
                 std::lock_guard<std::mutex> lock(CTX.arMutex);
@@ -1268,15 +1438,27 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                 GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
                 GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
                 GL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
+                // RGBA8, the format the ALVR renderer is told to expect: its alpha channel
+                // carries the passthrough transparency. (It was GL_RGB before, which threw the
+                // alpha away.)
                 GL(glTexImage2D(GL_TEXTURE_2D,
                                 0,
-                                GL_RGB,
+                                GL_RGBA8,
                                 targetWidth,
                                 targetHeight,
                                 0,
-                                GL_RGB,
+                                GL_RGBA,
                                 GL_UNSIGNED_BYTE,
                                 nullptr));
+            }
+
+            if (PASSTHROUGH_ENABLED && CTX.arcoreEnabled) {
+                if (CTX.passthrough.init((int) targetWidth, (int) targetHeight)) {
+                    info("Passthrough: compositor ready (%ux%u per eye)", targetWidth, targetHeight);
+                } else {
+                    info("Passthrough: compositor could not start (needs GL_OES_EGL_image_external_"
+                         "essl3); passthrough will not show");
+                }
             }
 
             CTX.fovArr[0] = getStreamFov((CardboardEye) 0);
@@ -1378,6 +1560,11 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                 g_decoderCreated = true;
             }
 
+        } else if (event.tag == ALVR_EVENT_REAL_TIME_CONFIG) {
+            // Real-time settings from the dashboard. The core has already stored the passthrough
+            // mode; the render code below reads it every frame, so only log the change here.
+            info("ALVR Poll Event: ALVR_EVENT_REAL_TIME_CONFIG, passthrough mode %d",
+                 (int) alvr_get_passthrough_mode());
         } else if (event.tag == ALVR_EVENT_STREAMING_STOPPED) {
             info("ALVR Poll Event: ALVR_EVENT_STREAMING_STOPPED, Waiting for inputThread to "
                  "join...");
@@ -1397,6 +1584,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
             }
 
             GL(glDeleteTextures(2, CTX.streamTextures));
+            CTX.passthrough.destroy();
+            CTX.lastPassthroughMode = -1;
             info("ALVR Poll Event: ALVR_EVENT_STREAMING_STOPPED, Stream stopped deleted "
                  "textures.");
         }
@@ -1489,6 +1678,58 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
 
         viewsDescs[0].texture = CTX.streamTextures[0];
         viewsDescs[1].texture = CTX.streamTextures[1];
+
+        // Passthrough: mix the camera in behind the stream (see passthrough_compositor.h).
+        const AlvrPassthroughMode passthroughMode =
+            PASSTHROUGH_ENABLED ? alvr_get_passthrough_mode() : ALVR_PASSTHROUGH_MODE_OFF;
+        if ((int) passthroughMode != CTX.lastPassthroughMode) {
+            CTX.lastPassthroughMode = (int) passthroughMode;
+            info("Passthrough mode now %d (compositor %s, camera %s)",
+                 (int) passthroughMode,
+                 CTX.passthrough.ready() ? "ready" : "not ready",
+                 CTX.cameraFrameValid ? "has frames" : "has no frames yet");
+        }
+        if (passthroughMode != ALVR_PASSTHROUGH_MODE_OFF && CTX.passthrough.ready() &&
+            CTX.arTexture != 0 && CTX.cameraFrameValid) {
+            // How much of the world the camera picture covers, at the screen's shape. ARCore
+            // crops the camera image to fill the screen: it keeps the image's full long side
+            // unless the screen is less wide than the image, in which case it keeps the short side.
+            float halfTanLong = CTX.cameraHalfTanLong;
+            float halfTanShort = CTX.cameraHalfTanShort;
+            if (halfTanLong <= 0.f || halfTanShort <= 0.f) {  // ARCore has not said yet
+                halfTanLong = std::tan(PASSTHROUGH_CAMERA_HFOV_DEG * (float) M_PI / 360.0f);
+                halfTanShort = halfTanLong * 0.75f;  // 4:3
+            }
+            const float screenAspect = (float) std::max(CTX.screenWidth, CTX.screenHeight) /
+                                       (float) std::min(CTX.screenWidth, CTX.screenHeight);
+            const float imageAspect = halfTanLong / halfTanShort;
+            float halfTanX, halfTanY;
+            if (screenAspect >= imageAspect) {
+                halfTanX = halfTanLong;
+                halfTanY = halfTanLong / screenAspect;
+            } else {
+                halfTanY = halfTanShort;
+                halfTanX = halfTanShort * screenAspect;
+            }
+            phonevr::PassthroughParams params = {};
+            memcpy(params.cameraUv, CTX.cameraUv, sizeof(params.cameraUv));
+            params.shiftDown = CTX.passthroughShiftDown;
+            params.premultiplied = alvr_get_passthrough_premultiplied_alpha();
+            for (int eye = 0; eye < 2; eye++) {
+                const AlvrFov &fov = CTX.fovArr[eye];
+                params.tanLeft = std::abs(std::tan(fov.left));
+                params.tanRight = std::abs(std::tan(fov.right));
+                params.tanUp = std::abs(std::tan(fov.up));
+                params.tanDown = std::abs(std::tan(fov.down));
+                // The camera picture spans this much of the eye's view (tangent of the half
+                // angle). At zoom 1 that is the camera's true field of view; a bigger zoom
+                // spreads the picture over more of the view, i.e. magnifies it.
+                params.cameraHalfTanX = halfTanX * CTX.passthroughZoom;
+                params.cameraHalfTanY = halfTanY * CTX.passthroughZoom;
+                CTX.passthrough.compose(eye, CTX.streamTextures[eye], CTX.arTexture, params);
+                viewsDescs[eye].texture = CTX.passthrough.texture(eye);
+            }
+        }
     } else {
         AlvrPose pose = getPose(GetBootTimeNano() + VSYNC_QUEUE_INTERVAL_NS);
 

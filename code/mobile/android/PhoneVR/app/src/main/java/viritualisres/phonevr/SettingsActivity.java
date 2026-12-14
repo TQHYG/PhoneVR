@@ -32,13 +32,25 @@ public class SettingsActivity extends AppCompatActivity {
     static final String KEY_FOV_SCALE = "fov_scale";
     static final String KEY_FLOOR_MODE = "floor_mode";
     static final String KEY_UPSCALING_ENABLED = "upscaling_enabled";
+    static final String KEY_PASSTHROUGH_ZOOM = "passthrough_zoom";
+    static final String KEY_PASSTHROUGH_SHIFT = "passthrough_shift";
     static final String KEY_LOW_LATENCY_DECODER = "low_latency_decoder";
 
     static final boolean DEFAULT_ARCORE_ENABLED = true;
     static final float DEFAULT_FOV_SCALE = 0.8f;
     static final int DEFAULT_FLOOR_MODE = 2;
     static final boolean DEFAULT_UPSCALING_ENABLED = true;
+    static final float DEFAULT_PASSTHROUGH_ZOOM = 1.0f;
+    // Fraction of the eye image's height; positive moves the camera picture down.
+    static final float DEFAULT_PASSTHROUGH_SHIFT = 0.0f;
     static final boolean DEFAULT_LOW_LATENCY_DECODER = true;
+
+    // The passthrough size slider covers 50% .. 200% in 1% steps.
+    private static final int PASSTHROUGH_MIN_PERCENT = 50;
+    private static final int PASSTHROUGH_MAX_PERCENT = 200;
+    // The vertical position slider covers -10.0% .. +10.0% of the eye image's height in 0.1%
+    // steps (progress 0 .. 200, centre 100).
+    private static final int SHIFT_CENTER = 100;
 
     // The slider covers 60% .. 100% in 1% steps (progress 0 .. 40).
     private static final int FOV_MIN_PERCENT = 60;
@@ -98,6 +110,10 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat arcoreSwitch;
     private TextView arcoreHint;
     private Spinner floorSpinner;
+    private SeekBar passthroughSeek;
+    private TextView passthroughValue;
+    private SeekBar passthroughShiftSeek;
+    private TextView passthroughShiftValue;
     // Saves the ARCore switch and greys the floor mode drop-down out when ARCore is off.
     private final android.widget.CompoundButton.OnCheckedChangeListener arcoreListener =
             (button, isChecked) -> {
@@ -137,6 +153,66 @@ public class SettingsActivity extends AppCompatActivity {
                         showFovPercent(p);
                         if (fromUser) {
                             prefs.edit().putFloat(KEY_FOV_SCALE, p / 100f).apply();
+                        }
+                    }
+
+                    @Override
+                    public void onStartTrackingTouch(SeekBar bar) {}
+
+                    @Override
+                    public void onStopTrackingTouch(SeekBar bar) {}
+                });
+
+        // Passthrough: size of the camera picture
+        passthroughValue = findViewById(R.id.settings_passthrough_value);
+        passthroughSeek = findViewById(R.id.settings_passthrough_seekbar);
+        passthroughSeek.setMax(PASSTHROUGH_MAX_PERCENT - PASSTHROUGH_MIN_PERCENT);
+        int ptPercent =
+                Math.round(prefs.getFloat(KEY_PASSTHROUGH_ZOOM, DEFAULT_PASSTHROUGH_ZOOM) * 100f);
+        ptPercent = Math.max(PASSTHROUGH_MIN_PERCENT, Math.min(PASSTHROUGH_MAX_PERCENT, ptPercent));
+        passthroughSeek.setProgress(ptPercent - PASSTHROUGH_MIN_PERCENT);
+        passthroughValue.setText(ptPercent + "%");
+        passthroughSeek.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+                    @Override
+                    public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                        int p = PASSTHROUGH_MIN_PERCENT + progress;
+                        passthroughValue.setText(p + "%");
+                        if (fromUser) {
+                            prefs.edit().putFloat(KEY_PASSTHROUGH_ZOOM, p / 100f).apply();
+                        }
+                    }
+
+                    @Override
+                    public void onStartTrackingTouch(SeekBar bar) {}
+
+                    @Override
+                    public void onStopTrackingTouch(SeekBar bar) {}
+                });
+
+        // Passthrough: vertical position of the camera picture
+        passthroughShiftValue = findViewById(R.id.settings_passthrough_shift_value);
+        passthroughShiftSeek = findViewById(R.id.settings_passthrough_shift_seekbar);
+        passthroughShiftSeek.setMax(2 * SHIFT_CENTER);
+        int shiftProgress =
+                SHIFT_CENTER
+                        + Math.round(
+                                prefs.getFloat(KEY_PASSTHROUGH_SHIFT, DEFAULT_PASSTHROUGH_SHIFT)
+                                        * 1000f);
+        shiftProgress = Math.max(0, Math.min(2 * SHIFT_CENTER, shiftProgress));
+        passthroughShiftSeek.setProgress(shiftProgress);
+        showShift(shiftProgress);
+        passthroughShiftSeek.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+                    @Override
+                    public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                        showShift(progress);
+                        if (fromUser) {
+                            prefs.edit()
+                                    .putFloat(
+                                            KEY_PASSTHROUGH_SHIFT,
+                                            (progress - SHIFT_CENTER) / 1000f)
+                                    .apply();
                         }
                     }
 
@@ -233,7 +309,24 @@ public class SettingsActivity extends AppCompatActivity {
      * when ARCore is missing on this phone or switched off. Its saved choice is kept either way.
      */
     private void updateFloorSpinner() {
-        floorSpinner.setEnabled(arcoreSwitch.isEnabled() && arcoreSwitch.isChecked());
+        boolean arcoreInUse = arcoreSwitch.isEnabled() && arcoreSwitch.isChecked();
+        floorSpinner.setEnabled(arcoreInUse);
+        // Passthrough takes its camera image from ARCore, so it needs ARCore too.
+        passthroughSeek.setEnabled(arcoreInUse);
+        passthroughShiftSeek.setEnabled(arcoreInUse);
+    }
+
+    private void showShift(int progress) {
+        int tenths = progress - SHIFT_CENTER; // 0.1% units, positive = lower
+        if (tenths == 0) {
+            passthroughShiftValue.setText(R.string.settings_passthrough_shift_centered);
+        } else if (tenths > 0) {
+            passthroughShiftValue.setText(
+                    getString(R.string.settings_passthrough_shift_down, tenths / 10f));
+        } else {
+            passthroughShiftValue.setText(
+                    getString(R.string.settings_passthrough_shift_up, -tenths / 10f));
+        }
     }
 
     private void showFovPercent(int percent) {

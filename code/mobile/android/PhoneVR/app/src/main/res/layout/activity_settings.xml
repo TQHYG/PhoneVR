@@ -94,6 +94,80 @@
             android:text="@string/settings_floor_hint"
             android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
 
+        <!-- Passthrough: size of the camera picture -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:text="@string/settings_passthrough"
+            android:textAppearance="@style/TextAppearance.AppCompat.Subhead" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <SeekBar
+                android:id="@+id/settings_passthrough_seekbar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/settings_passthrough_value"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:text="100%"
+                android:textAppearance="@style/TextAppearance.AppCompat.Body2" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings_passthrough_hint"
+            android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
+
+        <!-- Passthrough: vertical position of the camera picture -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/settings_passthrough_shift"
+            android:textAppearance="@style/TextAppearance.AppCompat.Subhead" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <SeekBar
+                android:id="@+id/settings_passthrough_shift_seekbar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/settings_passthrough_shift_value"
+                android:layout_width="104dp"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:text="@string/settings_passthrough_shift_centered"
+                android:textAppearance="@style/TextAppearance.AppCompat.Body2" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings_passthrough_shift_hint"
+            android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
+
         <!-- Client-side upscaling on / off -->
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/settings_upscaling_switch"

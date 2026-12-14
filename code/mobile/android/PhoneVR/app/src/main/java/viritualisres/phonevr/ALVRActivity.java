@@ -121,6 +121,14 @@ public class ALVRActivity extends AppCompatActivity
         }
 
         initializeNative(width, height, refreshRate, enableARCore);
+        setDisplayRotationNative(display.getRotation());
+        setPassthroughNative(
+                appSettings.getFloat(
+                        SettingsActivity.KEY_PASSTHROUGH_ZOOM,
+                        SettingsActivity.DEFAULT_PASSTHROUGH_ZOOM),
+                appSettings.getFloat(
+                        SettingsActivity.KEY_PASSTHROUGH_SHIFT,
+                        SettingsActivity.DEFAULT_PASSTHROUGH_SHIFT));
         setStreamFovScaleNative(
                 appSettings.getFloat(
                         SettingsActivity.KEY_FOV_SCALE, SettingsActivity.DEFAULT_FOV_SCALE));
@@ -320,6 +328,10 @@ public class ALVRActivity extends AppCompatActivity
             int screenWidth, int screenHeight, float screenRefreshRate, boolean enableARCore);
 
     private native void setStreamFovScaleNative(float scale);
+
+    private native void setDisplayRotationNative(int rotation);
+
+    private native void setPassthroughNative(float zoom, float shiftDown);
 
     private native void setFloorModeNative(int mode);
 

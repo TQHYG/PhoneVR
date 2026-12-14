@@ -50,12 +50,29 @@ for phones without ARCore.
   as it does on a real neck, so looking down at a dashboard or tilting toward a mirror gives
   parallax (`neck_model.h`). It is not tracking: leaning your body or ducking does nothing, and turning
   the head left or right is deliberately ignored. It is only used when ARCore is off.
+* **Camera passthrough (needs ARCore):** the phone's back camera picture is shown behind the
+  game, so you can see the room around the headset. It is switched on in the ALVR dashboard
+  (*Video > Passthrough*), the same setting other ALVR headsets use, and the client follows it: *Blend*
+  fades the stream over the camera picture by one constant amount, and the *RGB* and *HSV chroma key*
+  modes make the keyed colour see-through, per pixel. Per eye, the app draws the camera image first and
+  the stream over it, then passes the result to the lens distortion (`passthrough_compositor.h`). The
+  camera's field of view comes from ARCore, so the picture has about the right size. It uses one camera
+  for both eyes, so it is flat (no depth), and it is only drawn while ARCore is running, because ARCore
+  owns the camera. Phones without ARCore therefore have no passthrough. To support it, the `ALVR`
+  submodule has one extra commit that adds the passthrough mode to the client C API
+  (`alvr_get_passthrough_mode()`).
 * **Settings screen:** shown from the start screen, before VR starts:
   * *Use ARCore position tracking.* The app checks whether ARCore can run on the phone. If the
     phone does not support it, or Google Play Services for AR is missing or out of date, the switch
     and the floor mode drop-down are greyed out and the app runs as 3DoF. The check runs again each
     time the screen opens, so installing or updating ARCore unlocks the switch.
   * *Zoom of the streamed picture (field of view)*, 60% to 100%. 80% is the default.
+  * *Passthrough camera picture size*, 50% to 200%. Higher makes the camera picture bigger. The
+    camera sees a narrower and shorter area than each eye, so a higher value fills more of the view
+    but crops the edges. Greyed out when ARCore is not in use.
+  * *Passthrough camera picture position (up / down)*, plus or minus 10% of the height of one eye's
+    image. The camera sits near the top of the phone, so the picture can look too high: move the slider
+    right to lower it. Moves only the camera picture, not the game. Greyed out when ARCore is not in use.
   * *Height (floor) mode* for ARCore. Greyed out when ARCore is not in use.
   * *Sharpen low-resolution streams (upscaling).* Only does something when the stream resolution set in
     the dashboard is smaller than the screen. Turn it off on slow phones if the picture feels laggy.
@@ -81,6 +98,10 @@ Known limits: the yaw correction uses one fixed phone-to-ARCore alignment measur
 so other phones may need a calibration that is not configurable yet; the floor height setting has not
 been verified in a headset; ARCore tracking is started again each time a stream starts, which
 may cause a small position jump at that moment; and the neck model uses a fixed average head size.
+Passthrough is not anchored to your head movement: the camera picture is drawn as it arrives, about
+50 to 100 ms after it was captured, without being re-oriented to the current head pose, so it can
+trail slightly behind quick head turns. It is also flat, and the zoom and position settings are
+tuned by eye and may need adjusting on other phones.
 
 ## Contents
 * [ALVR v21 port with ARCore (this branch)](#alvr-v21-port-with-arcore-position-tracking-this-branch)
@@ -152,7 +173,9 @@ the earlier dev14 build; the wgpu-hal version and its patch have changed since).
 
 1. Install the Android SDK (a platform and build-tools must be installed) and NDK, and set
    `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME`.
-2. Clone with submodules, and make sure the `ALVR` folder is at the `21.0.0-dev17` commit.
+2. Clone with submodules. The `ALVR` folder is ALVR `21.0.0-dev17` plus one commit that exposes the
+   passthrough mode to the client (`alvr_get_passthrough_mode()` in `alvr_client_core`), pinned by the
+   submodule. Do not replace it with a plain ALVR checkout, or the passthrough code will not compile.
 3. In `code/mobile/android/PhoneVR`, run `bash ./prepare-alvr-deps.sh`. It prepares the ALVR dependencies
    (including `cargo xtask build-client-lib`), downloads the ARCore C headers, and runs
    `prepare-wgpu-hal.sh`, which does the `wgpu-hal` patching below for you.
@@ -173,6 +196,10 @@ the earlier dev14 build; the wgpu-hal version and its patch have changed since).
   - Capture `adb logcat -d | grep -a -E "FATAL|UnsatisfiedLinkError|Fatal signal|panicked|dlopen"` and check that the `wgpu-hal` patch (see [Building the v21 client](#building-the-v21-client)) was applied. Crashes on entering the lobby were seen on PowerVR (GL debug output) and Mali (EGL context sharing); both are handled by the patch and by `wgpu-hal` 29.0.4 itself.
 * **(ALVR v21 branch)** No position tracking
   - Check the log for `ARCore: tracking`. If the ARCore switch on the Settings screen is greyed out, the phone does not support ARCore or Google Play Services for AR is missing or out of date (the text under the switch says which); the app then runs as 3DoF. In the log, tag `PVR-Settings` shows ARCore's answer.
+
+* **(ALVR v21 branch)** Passthrough shows no camera picture
+  - Turn it on in the ALVR dashboard (*Video > Passthrough*) and use a mode other than *Off*. The *Use ARCore position tracking* switch must be on and working, because passthrough needs ARCore. In the log, look for `Passthrough mode` (shows the mode the server sent) and `ARCore: tracking`.
+  - If the picture is too small, too high, or cropped, adjust the two passthrough sliders on the Settings screen.
 
 * **(ALVR v21 branch)** The picture drifts sideways while the head is still, or the streamed picture feels laggy
   - Drift: look for the `HeadFilter:` line in the log (once a second while streaming); it shows the measured gyroscope offset. Hold the phone still for a second or two after the stream starts so the offset can be measured.
