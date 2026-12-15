@@ -14,8 +14,9 @@
 //
 // All functions need the app's GL context current (the render thread).
 
-#include <GLES2/gl2ext.h>
 #include <GLES3/gl3.h>
+
+#include <GLES2/gl2ext.h>
 #include <android/log.h>
 #include <cmath>
 #include <cstring>

@@ -2,8 +2,9 @@
 #include "arcore_c_api.h"
 #include "cardboard.h"
 #include <EGL/egl.h>
-#include <GLES2/gl2ext.h>
 #include <GLES3/gl3.h>
+
+#include <GLES2/gl2ext.h>
 #include <algorithm>
 #include <android/log.h>
 #include <cmath>
