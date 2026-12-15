@@ -46,6 +46,9 @@ public class ALVRActivity extends AppCompatActivity
     private GLSurfaceView glView;
 
     private final BatteryMonitor bMonitor = new BatteryMonitor(this);
+    private MagnetometerDriftMonitor magDriftMonitor;
+    private boolean magDriftEnabled = SettingsActivity.DEFAULT_MAG_DRIFT_CORRECTION;
+    private volatile boolean activityResumed = false;
 
     public static class BatteryMonitor extends BroadcastReceiver {
         private final BatteryLevelListener listener;
@@ -147,6 +150,34 @@ public class ALVRActivity extends AppCompatActivity
         setLowLatencyDecoderNative(
                 lowLatencyDecoder, lowLatencyDecoder && VERSION.SDK_INT >= VERSION_CODES.R);
 
+        magDriftEnabled =
+                appSettings.getBoolean(
+                        SettingsActivity.KEY_MAG_DRIFT_CORRECTION,
+                        SettingsActivity.DEFAULT_MAG_DRIFT_CORRECTION);
+        setMagDriftCorrectionEnabledNative(magDriftEnabled);
+        magDriftMonitor =
+                new MagnetometerDriftMonitor(
+                        this,
+                        new MagnetometerDriftMonitor.Callback() {
+                            @Override
+                            public void onMagneticField(
+                                    float bxUt,
+                                    float byUt,
+                                    float bzUt,
+                                    int accuracy,
+                                    long timestampNs) {
+                                onMagneticFieldNative(bxUt, byUt, bzUt, accuracy, timestampNs);
+                            }
+
+                            @Override
+                            public void onRotationVectorYaw(
+                                    float magYawRad, float magPitchRad, long timestampNs) {
+                                onRotationVectorYawNative(magYawRad, magPitchRad, timestampNs);
+                                MagnetometerDriftMonitor.setLastCompensatedYawDeg(
+                                        getMagYawOffsetDegNative());
+                            }
+                        });
+
         setContentView(R.layout.activity_vr);
         glView = findViewById(R.id.surface_view);
         glView.setEGLContextClientVersion(3);
@@ -186,6 +217,11 @@ public class ALVRActivity extends AppCompatActivity
     protected void onPause() {
         super.onPause();
         Log.d(TAG, "Pausing ALVR Activity");
+        activityResumed = false;
+        if (magDriftMonitor != null) {
+            MagnetometerDriftMonitor.setLastCompensatedYawDeg(getMagYawOffsetDegNative());
+            magDriftMonitor.stop();
+        }
         pauseNative();
         glView.onPause();
         bMonitor.stopMonitoring(this);
@@ -203,8 +239,12 @@ public class ALVRActivity extends AppCompatActivity
             return;
         }
 
+        activityResumed = true;
         glView.onResume();
         resumeNative();
+        if (magDriftEnabled && magDriftMonitor != null) {
+            magDriftMonitor.start();
+        }
         bMonitor.startMonitoring(this);
     }
 
@@ -212,7 +252,30 @@ public class ALVRActivity extends AppCompatActivity
     protected void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "Destroying ALVR Activity");
+        if (magDriftMonitor != null) {
+            magDriftMonitor.stop();
+        }
         destroyNative();
+    }
+
+    // Called from native (render thread) when ALVR streaming starts or stops.
+    @SuppressWarnings("unused")
+    public void onStreamingStateChanged(boolean streaming) {
+        runOnUiThread(
+                () -> {
+                    if (magDriftMonitor == null) {
+                        return;
+                    }
+                    if (streaming) {
+                        if (activityResumed && magDriftEnabled) {
+                            magDriftMonitor.start();
+                        }
+                    } else {
+                        MagnetometerDriftMonitor.setLastCompensatedYawDeg(
+                                getMagYawOffsetDegNative());
+                        magDriftMonitor.stop();
+                    }
+                });
     }
 
     @Override
@@ -264,7 +327,11 @@ public class ALVRActivity extends AppCompatActivity
 
     @Override
     public boolean onMenuItemClick(MenuItem item) {
-        if (item.getItemId() == R.id.switch_viewer) {
+        if (item.getItemId() == R.id.recenter_view) {
+            recenterNative();
+            MagnetometerDriftMonitor.setLastCompensatedYawDeg(0.0f);
+            return true;
+        } else if (item.getItemId() == R.id.switch_viewer) {
             switchViewerNative();
             return true;
         } else if (item.getItemId() == R.id.switch_server) {
@@ -338,6 +405,18 @@ public class ALVRActivity extends AppCompatActivity
     private native void setUpscalingNative(boolean enabled);
 
     private native void setLowLatencyDecoderNative(boolean qcomKey, boolean androidKey);
+
+    private native void setMagDriftCorrectionEnabledNative(boolean enabled);
+
+    private native void onMagneticFieldNative(
+            float bxUt, float byUt, float bzUt, int accuracy, long timestampNs);
+
+    private native void onRotationVectorYawNative(
+            float magYawRad, float magPitchRad, long timestampNs);
+
+    private native float getMagYawOffsetDegNative();
+
+    private native void recenterNative();
 
     private native void destroyNative();
 

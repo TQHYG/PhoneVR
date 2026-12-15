@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "head_sensor_source.h"
+#include "mag_yaw_drift_corrector.h"
 #include "neck_model.h"
 #include "passthrough_compositor.h"
 #include "utils.h"
@@ -227,10 +228,13 @@ constexpr float ARCORE_FLOOR_REANCHOR_MARGIN_M = 0.03f;
 struct NativeContext {
     JavaVM *javaVm = nullptr;
     jobject javaContext = nullptr;
+    jmethodID onStreamingStateChangedMethod = nullptr;
 
     CardboardHeadTracker *headTracker = nullptr;
     phonevr::HeadOrientationFilter headFilter;
     phonevr::HeadSensorSource headSensors;
+    phonevr::MagYawDriftCorrector magCorrector;
+    uint64_t lastHeadFilterResetCount = 0;
     float neckLastYawRad = 0.f;  // heading held while looking straight up/down; under poseMutex
     CardboardLensDistortion *lensDistortion = nullptr;
     CardboardDistortionRenderer *distortionRenderer = nullptr;
@@ -450,6 +454,14 @@ static float facingYawRad(const AlvrQuat &q) {
     return std::atan2(-fx, -fz);
 }
 
+// Pitch (radians, positive = looking up) of the direction the head faces (-z).
+static float facingPitchRad(const AlvrQuat &q) {
+    float fx = -2.f * (q.x * q.z + q.w * q.y);
+    float fy = -2.f * (q.y * q.z - q.w * q.x);
+    float fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y));
+    return std::atan2(fy, std::hypot(fx, fz));
+}
+
 // Angle (degrees) between the two orientations' "up" directions, as seen from the head. This is
 // pitch/roll only, so it ignores yaw. Close to 0 when the own filter's axes match Cardboard's.
 static float upVectorAngleDeg(const AlvrQuat &a, const AlvrQuat &b) {
@@ -467,14 +479,21 @@ static float upVectorAngleDeg(const AlvrQuat &a, const AlvrQuat &b) {
 
 // Head pose, in world/tracking space (not head-relative). Safe to call from any thread.
 //
-// Orientation: the fast gyro orientation (own filter, or Cardboard's), turned about the vertical by a slowly changing
-// yaw correction that the render thread computes from ARCore (updateARCoreTracking). Gyro drift
-// is a turn about the vertical, so this is what removes it.
+// Orientation: the fast gyro orientation (own filter, or Cardboard's), left-multiplied by a slowly
+// converging world-vertical yaw correction (magnetometer anti-drift when in 3DoF, and/or ARCore
+// yaw correction when ARCore is tracking). Gyro drift is a turn about the vertical, so this removes
+// it without affecting high-frequency responsiveness or prediction.
 // Position: ARCore's last known position, or the origin until ARCore has tracked (3DoF).
 AlvrPose getPose(uint64_t timestampNs) {
     AlvrPose pose = {};
 
     AlvrQuat orientation = cardboardOrientationAt(timestampNs);
+
+    // Apply slow magnetometer yaw drift compensation as a world +Y rotation (left-multiply).
+    float magYawOffset = (float) CTX.magCorrector.yawOffsetRad();
+    if (std::abs(magYawOffset) > 1e-6f) {
+        orientation = normalizeQuat(quatMultiply(worldYawQuat(magYawOffset), orientation));
+    }
 
     {
         std::lock_guard<std::mutex> lock(CTX.poseMutex);
@@ -818,6 +837,11 @@ static void updateARCoreTracking() {
     // How far apart are Cardboard and ARCore right now?
     AlvrQuat cardboardOrientation =
         cardboardOrientationAt(nowNs + ESTIMATED_PREDICTION_OFFSET_NS);
+    float magYawOffset = (float) CTX.magCorrector.yawOffsetRad();
+    if (std::abs(magYawOffset) > 1e-6f) {
+        cardboardOrientation =
+            normalizeQuat(quatMultiply(worldYawQuat(magYawOffset), cardboardOrientation));
+    }
     AlvrQuat arcoreOrientation = normalizeQuat(AlvrQuat{raw[0], raw[1], raw[2], raw[3]});
     AlvrQuat arcoreInCardboard =
         normalizeQuat(quatMultiply(arcoreOrientation, quatInverse(ARCORE_TO_CARDBOARD)));
@@ -960,10 +984,23 @@ static void logHeadFilterCheck(uint64_t nowNs) {
     AlvrQuat cardboard = cardboardTrackerOrientationAt(nowNs);
     float yawDiffDeg = wrapRad(facingYawRad(own) - facingYawRad(cardboard)) * 180.f / (float) M_PI;
     phonevr::HeadOrientationFilter::Diagnostics d = CTX.headFilter.diagnostics();
+    phonevr::MagYawDriftCorrector::Status ms = CTX.magCorrector.status();
     info("HeadFilter: tilt diff vs Cardboard %.2f deg, yaw diff %.1f deg | gyro bias (deg/s) "
-         "%.3f %.3f %.3f%s",
+         "%.3f %.3f %.3f%s | magDrift=%s offset=%.2f deg |B|=%.1f uT acc=%d healthy=%d",
          upVectorAngleDeg(own, cardboard), yawDiffDeg, d.biasDps[0], d.biasDps[1], d.biasDps[2],
-         d.biasReady ? "" : " (not measured yet: hold still)");
+         d.biasReady ? "" : " (not measured yet: hold still)", ms.enabled ? "on" : "off",
+         ms.yawOffsetDeg, ms.fieldUt, ms.accuracy, ms.fieldHealthy ? 1 : 0);
+}
+
+static void notifyStreamingStateChanged(JNIEnv *env, bool streaming) {
+    if (env != nullptr && CTX.javaContext != nullptr &&
+        CTX.onStreamingStateChangedMethod != nullptr) {
+        env->CallVoidMethod(
+            CTX.javaContext, CTX.onStreamingStateChangedMethod, (jboolean) streaming);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
 }
 
 void inputThread() {
@@ -992,6 +1029,16 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
 extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initializeNative(
     JNIEnv *env, jobject obj, jint screenWidth, jint screenHeight, jfloat refreshRate,jboolean enableARCore) {
     CTX.javaContext = env->NewGlobalRef(obj);
+    jclass activityClass = env->GetObjectClass(obj);
+    if (activityClass != nullptr) {
+        CTX.onStreamingStateChangedMethod =
+            env->GetMethodID(activityClass, "onStreamingStateChanged", "(Z)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            CTX.onStreamingStateChangedMethod = nullptr;
+        }
+        env->DeleteLocalRef(activityClass);
+    }
     info("initializeNative: enableARCore=%d", (int) enableARCore);
 
     uint32_t viewWidth = (std::max(screenWidth, screenHeight) / 2) & ~15u;  // multiple of 16
@@ -1119,12 +1166,89 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_setLow
          CTX.androidLowLatencyDecoder ? "on" : "off (off in settings or Android < 11)");
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setMagDriftCorrectionEnabledNative(JNIEnv *,
+                                                                           jobject,
+                                                                           jboolean enabled) {
+    CTX.magCorrector.setEnabled((bool) enabled);
+    info("Setting: magnetometer yaw drift correction %s", enabled ? "on" : "off");
+}
+
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_onMagneticFieldNative(
+    JNIEnv *, jobject, jfloat bxUt, jfloat byUt, jfloat bzUt, jint accuracy, jlong timestampNs) {
+    CTX.magCorrector.onMagneticField(
+        (double) bxUt, (double) byUt, (double) bzUt, (int) accuracy, (int64_t) timestampNs);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_onRotationVectorYawNative(
+    JNIEnv *, jobject, jfloat magYawRad, jfloat magPitchRad, jlong timestampNs) {
+    // When ARCore is actively tracking 6DoF, let ARCore's visual SLAM own world-yaw alignment so
+    // the two drift correctors never fight each other.
+    bool arcoreTracking = false;
+    {
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        arcoreTracking = CTX.arcoreEnabled && CTX.arPositionValid;
+    }
+    if (arcoreTracking) {
+        return;
+    }
+
+    // Re-anchor automatically if the 6-axis filter reset or recentered internally (e.g., on
+    // startup or 180-degree phone flip in the headset).
+    uint64_t filterResets = CTX.headFilter.resetCount();
+    if (filterResets != CTX.lastHeadFilterResetCount) {
+        CTX.lastHeadFilterResetCount = filterResets;
+        CTX.magCorrector.onRecenter();
+    }
+
+    if (USE_OWN_HEAD_FILTER && !CTX.headFilter.ready()) {
+        return;
+    }
+
+    AlvrQuat raw6Dof = cardboardOrientationAt((uint64_t) timestampNs);
+    double rawYaw = (double) facingYawRad(raw6Dof);
+    double rawPitch = (double) facingPitchRad(raw6Dof);
+    double angularSpeed =
+        (USE_OWN_HEAD_FILTER && CTX.headFilter.ready()) ? CTX.headFilter.angularSpeedRadPerSec() : 0.0;
+
+    CTX.magCorrector.onRotationVectorYaw((double) magYawRad,
+                                         (double) magPitchRad,
+                                         rawYaw,
+                                         rawPitch,
+                                         angularSpeed,
+                                         (int64_t) timestampNs);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_viritualisres_phonevr_ALVRActivity_getMagYawOffsetDegNative(JNIEnv *, jobject) {
+    return (jfloat) CTX.magCorrector.status().yawOffsetDeg;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_recenterNative(JNIEnv *, jobject) {
+    CTX.headFilter.recenter();
+    if (CTX.headTracker != nullptr) {
+        CardboardHeadTracker_recenter(CTX.headTracker);
+    }
+    CTX.lastHeadFilterResetCount = CTX.headFilter.resetCount();
+    CTX.magCorrector.onRecenter();
+    {
+        std::lock_guard<std::mutex> lock(CTX.poseMutex);
+        if (!CTX.arPositionValid) {
+            CTX.yawCorrectionRad = 0.f;
+        }
+    }
+    info("Recentered view and re-anchored magnetometer yaw drift corrector");
+}
+
 extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_destroyNative(JNIEnv *,
                                                                                         jobject) {
     alvr_destroy_opengl();
     alvr_destroy();
 
     CTX.headSensors.stop();
+    CTX.magCorrector.reset();
+    CTX.onStreamingStateChangedMethod = nullptr;
     CardboardHeadTracker_destroy(CTX.headTracker);
     CTX.headTracker = nullptr;
     CardboardLensDistortion_destroy(CTX.lensDistortion);
@@ -1193,6 +1317,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_pauseN
 
     CardboardHeadTracker_pause(CTX.headTracker);
     CTX.headSensors.stop();
+    CTX.magCorrector.reset();
 
     // Releases the camera. (The v20 code never paused the ARCore session.)
     stopARCoreSession("app paused");
@@ -1219,7 +1344,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_sendBa
     alvr_send_battery(HEAD_ID, level, plugged);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_renderNative(JNIEnv *,
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_renderNative(JNIEnv *env,
                                                                                        jobject) {
     // at the start of renderNative, right after alvr_resume(...), and right before the final draw:
     LOG("EGLCHK ctx=%p surf=%p", eglGetCurrentContext(), eglGetCurrentSurface(EGL_DRAW));
@@ -1496,6 +1621,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                  "input Thread started...");
             CTX.streaming = true;
             CTX.inputThread = std::thread(inputThread);
+            notifyStreamingStateChanged(env, true);
         } else if (event.tag == ALVR_EVENT_DECODER_CONFIG) {
 
             /*
@@ -1570,6 +1696,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                  "join...");
             CTX.streaming = false;
             CTX.inputThread.join();
+            CTX.magCorrector.reset();
+            notifyStreamingStateChanged(env, false);
 
             // The camera must be off before the next decoder is created.
             if (ARCORE_START_AFTER_VIDEO) {

@@ -1,0 +1,13 @@
+<resources>
+    <string name="settings_mag_drift">磁力计防漂移校正</string>
+    <string name="settings_mag_drift_hint">在磁场正常（25–65 μT）时后台缓慢消除陀螺仪偏航（Yaw）漂移；强磁场环境下可随时关闭。</string>
+    <string name="settings_mag_status_format">精度：%1$s | 磁场强度：%2$.1f μT | 已补偿偏航：%3$+.1f°</string>
+    <string name="settings_mag_status_unavailable">当前设备未检测到磁力计传感器。</string>
+    <string name="settings_mag_status_waiting">正在读取磁力计状态…</string>
+    <string name="settings_mag_accuracy_high">高</string>
+    <string name="settings_mag_accuracy_medium">中</string>
+    <string name="settings_mag_accuracy_low">低</string>
+    <string name="settings_mag_accuracy_unreliable">不可靠</string>
+    <string name="settings_mag_calibrate_prompt">请手持手机在空中画 8 字校准磁力计</string>
+    <string name="recenter_view">视角回正</string>
+</resources>

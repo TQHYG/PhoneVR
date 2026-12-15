@@ -3,9 +3,14 @@ package viritualisres.phonevr;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
@@ -35,6 +40,7 @@ public class SettingsActivity extends AppCompatActivity {
     static final String KEY_PASSTHROUGH_ZOOM = "passthrough_zoom";
     static final String KEY_PASSTHROUGH_SHIFT = "passthrough_shift";
     static final String KEY_LOW_LATENCY_DECODER = "low_latency_decoder";
+    static final String KEY_MAG_DRIFT_CORRECTION = "mag_drift_correction";
 
     static final boolean DEFAULT_ARCORE_ENABLED = true;
     static final float DEFAULT_FOV_SCALE = 0.8f;
@@ -44,6 +50,7 @@ public class SettingsActivity extends AppCompatActivity {
     // Fraction of the eye image's height; positive moves the camera picture down.
     static final float DEFAULT_PASSTHROUGH_SHIFT = 0.0f;
     static final boolean DEFAULT_LOW_LATENCY_DECODER = true;
+    static final boolean DEFAULT_MAG_DRIFT_CORRECTION = true;
 
     // The passthrough size slider covers 50% .. 200% in 1% steps.
     private static final int PASSTHROUGH_MIN_PERCENT = 50;
@@ -109,6 +116,47 @@ public class SettingsActivity extends AppCompatActivity {
     private TextView fovValue;
     private SwitchCompat arcoreSwitch;
     private TextView arcoreHint;
+    private SwitchCompat magDriftSwitch;
+    private TextView magStatusText;
+    private TextView magCalibratePrompt;
+    private SensorManager sensorManager;
+    private Sensor magneticSensor;
+    private int lastMagAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
+    private float lastMagFieldUt = 0.0f;
+    private boolean hasMagSample = false;
+    private long lastMagUiUpdateMs = 0L;
+    private static final long MAG_UI_UPDATE_INTERVAL_MS = 200L;
+    private final SensorEventListener magStatusListener =
+            new SensorEventListener() {
+                @Override
+                public void onSensorChanged(SensorEvent event) {
+                    if (event == null
+                            || event.sensor == null
+                            || event.sensor.getType() != Sensor.TYPE_MAGNETIC_FIELD) {
+                        return;
+                    }
+                    float bx = event.values[0];
+                    float by = event.values[1];
+                    float bz = event.values[2];
+                    lastMagFieldUt = (float) Math.sqrt(bx * bx + by * by + bz * bz);
+                    lastMagAccuracy = event.accuracy;
+                    hasMagSample = true;
+
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastMagUiUpdateMs >= MAG_UI_UPDATE_INTERVAL_MS) {
+                        lastMagUiUpdateMs = now;
+                        updateMagStatusUi();
+                    }
+                }
+
+                @Override
+                public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                    if (sensor != null && sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD) {
+                        lastMagAccuracy = accuracy;
+                        updateMagStatusUi();
+                    }
+                }
+            };
     private Spinner floorSpinner;
     private SeekBar passthroughSeek;
     private TextView passthroughValue;
@@ -136,6 +184,31 @@ public class SettingsActivity extends AppCompatActivity {
         arcoreHint = findViewById(R.id.settings_arcore_hint);
         arcoreSwitch.setChecked(prefs.getBoolean(KEY_ARCORE_ENABLED, DEFAULT_ARCORE_ENABLED));
         arcoreSwitch.setOnCheckedChangeListener(arcoreListener);
+
+        // Magnetometer yaw drift correction on/off + live sensor status
+        magDriftSwitch = findViewById(R.id.settings_mag_drift_switch);
+        magStatusText = findViewById(R.id.settings_mag_status);
+        magCalibratePrompt = findViewById(R.id.settings_mag_calibrate_prompt);
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        magneticSensor =
+                sensorManager != null
+                        ? sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+                        : null;
+        boolean hasMagSensors =
+                magneticSensor != null
+                        && sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null;
+        magDriftSwitch.setChecked(
+                hasMagSensors
+                        && prefs.getBoolean(
+                                KEY_MAG_DRIFT_CORRECTION, DEFAULT_MAG_DRIFT_CORRECTION));
+        magDriftSwitch.setEnabled(hasMagSensors);
+        magDriftSwitch.setOnCheckedChangeListener(
+                (button, isChecked) ->
+                        prefs.edit().putBoolean(KEY_MAG_DRIFT_CORRECTION, isChecked).apply());
+        if (!hasMagSensors) {
+            magStatusText.setText(R.string.settings_mag_status_unavailable);
+            magCalibratePrompt.setVisibility(View.GONE);
+        }
 
         // Field of view slider
         fovValue = findViewById(R.id.settings_fov_value);
@@ -266,12 +339,58 @@ public class SettingsActivity extends AppCompatActivity {
         super.onResume();
         arcoreRechecks = 0;
         updateArCoreSwitch();
+        if (sensorManager != null && magneticSensor != null) {
+            lastMagUiUpdateMs = 0L;
+            sensorManager.registerListener(
+                    magStatusListener, magneticSensor, SensorManager.SENSOR_DELAY_UI);
+            updateMagStatusUi();
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(arcoreCheck);
+        if (sensorManager != null) {
+            sensorManager.unregisterListener(magStatusListener);
+        }
+    }
+
+    private void updateMagStatusUi() {
+        if (magneticSensor == null) {
+            magStatusText.setText(R.string.settings_mag_status_unavailable);
+            magCalibratePrompt.setVisibility(View.GONE);
+            return;
+        }
+        if (!hasMagSample) {
+            magStatusText.setText(R.string.settings_mag_status_waiting);
+            magCalibratePrompt.setVisibility(View.GONE);
+            return;
+        }
+        int accuracyResId;
+        switch (lastMagAccuracy) {
+            case SensorManager.SENSOR_STATUS_ACCURACY_HIGH:
+                accuracyResId = R.string.settings_mag_accuracy_high;
+                break;
+            case SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM:
+                accuracyResId = R.string.settings_mag_accuracy_medium;
+                break;
+            case SensorManager.SENSOR_STATUS_ACCURACY_LOW:
+                accuracyResId = R.string.settings_mag_accuracy_low;
+                break;
+            default:
+                accuracyResId = R.string.settings_mag_accuracy_unreliable;
+                break;
+        }
+        float yawOffsetDeg = MagnetometerDriftMonitor.getLastCompensatedYawDeg();
+        magStatusText.setText(
+                getString(
+                        R.string.settings_mag_status_format,
+                        getString(accuracyResId),
+                        lastMagFieldUt,
+                        yawOffsetDeg));
+        boolean needsCalibration = lastMagAccuracy < SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM;
+        magCalibratePrompt.setVisibility(needsCalibration ? View.VISIBLE : View.GONE);
     }
 
     /**

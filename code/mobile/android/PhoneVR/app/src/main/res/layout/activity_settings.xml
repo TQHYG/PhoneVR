@@ -35,6 +35,42 @@
             android:text="@string/settings_arcore_hint"
             android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
 
+        <!-- Magnetometer yaw drift correction on / off -->
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/settings_mag_drift_switch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/settings_mag_drift"
+            android:textAppearance="@style/TextAppearance.AppCompat.Subhead"
+            app:switchPadding="12dp" />
+
+        <TextView
+            android:id="@+id/settings_mag_drift_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings_mag_drift_hint"
+            android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
+
+        <TextView
+            android:id="@+id/settings_mag_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/settings_mag_status_waiting"
+            android:textAppearance="@style/TextAppearance.AppCompat.Body2" />
+
+        <TextView
+            android:id="@+id/settings_mag_calibrate_prompt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings_mag_calibrate_prompt"
+            android:textAppearance="@style/TextAppearance.AppCompat.Caption"
+            android:textColor="#E65100"
+            android:visibility="gone" />
+
         <!-- Field of view slider -->
         <TextView
             android:layout_width="match_parent"

@@ -74,6 +74,7 @@ public:
             lastTs_ = timestampNs;
             initialised_ = true;
             recenterLocked();
+            resetCount_++;
             return;
         }
         double dt = (double) (timestampNs - lastTs_) * 1e-9;
@@ -147,6 +148,7 @@ public:
     void recenter() {
         std::lock_guard<std::mutex> lock(m_);
         recenterLocked();
+        resetCount_++;
     }
 
     // Start over (e.g. on resume). Keeps the gyro bias estimate.
@@ -158,6 +160,19 @@ public:
         ow_ = 1; oy_ = 0;
         eIntX_ = eIntY_ = eIntZ_ = 0;
         rateX_ = rateY_ = rateZ_ = 0;
+        resetCount_++;
+    }
+
+    // Current bias-corrected angular speed (rad/s), for gating slow drift correctors.
+    double angularSpeedRadPerSec() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return std::sqrt(rateX_ * rateX_ + rateY_ * rateY_ + rateZ_ * rateZ_);
+    }
+
+    // Monotonic counter bumped whenever recenter() or reset() changes the yaw reference.
+    uint64_t resetCount() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return resetCount_;
     }
 
     // rad/s. Can be saved per device and restored to skip the warm-up.
@@ -315,6 +330,7 @@ private:
     double ax_ = 0, ay_ = 0, az_ = 0;
     double eIntX_ = 0, eIntY_ = 0, eIntZ_ = 0;
     double rateX_ = 0, rateY_ = 0, rateZ_ = 0;
+    uint64_t resetCount_ = 0;
 };
 
 }  // namespace phonevr
