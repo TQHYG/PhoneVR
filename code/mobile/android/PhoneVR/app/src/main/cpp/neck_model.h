@@ -19,31 +19,40 @@
 
 namespace phonevr {
 
-// q = world_from_head orientation (x, y, z, w). lastYawRad is state kept by the caller: the
-// heading is undefined when looking straight up or down, so it is held until the head levels out.
-inline void neckModelOffset(float qx, float qy, float qz, float qw, float eyeUpM,
-                            float eyeForwardM, float &lastYawRad, float out[3]) {
-    // forward = -(third column of R); heading is its direction on the horizontal plane
-    float fx = -2.f * (qx * qz + qw * qy);
-    float fz = -(1.f - 2.f * (qx * qx + qy * qy));
-    if (std::hypot(fx, fz) >= 0.25f) {
-        lastYawRad = std::atan2(-fx, -fz);
+    // q = world_from_head orientation (x, y, z, w). lastYawRad is state kept by the caller: the
+    // heading is undefined when looking straight up or down, so it is held until the head levels
+    // out.
+    inline void neckModelOffset(float qx,
+                                float qy,
+                                float qz,
+                                float qw,
+                                float eyeUpM,
+                                float eyeForwardM,
+                                float &lastYawRad,
+                                float out[3]) {
+        // forward = -(third column of R); heading is its direction on the horizontal plane
+        float fx = -2.f * (qx * qz + qw * qy);
+        float fz = -(1.f - 2.f * (qx * qx + qy * qy));
+        if (std::hypot(fx, fz) >= 0.25f) {
+            lastYawRad = std::atan2(-fx, -fz);
+        }
+        float s = std::sin(lastYawRad), c = std::cos(lastYawRad);
+
+        // R*e = up * (second column of R) - forward * (third column of R)
+        float re[3];
+        re[0] = eyeUpM * 2.f * (qx * qy - qw * qz) - eyeForwardM * 2.f * (qx * qz + qw * qy);
+        re[1] =
+            eyeUpM * (1.f - 2.f * (qx * qx + qz * qz)) - eyeForwardM * 2.f * (qy * qz - qw * qx);
+        re[2] =
+            eyeUpM * 2.f * (qy * qz + qw * qx) - eyeForwardM * (1.f - 2.f * (qx * qx + qy * qy));
+
+        // Ry(yaw)*e for e = (0, up, -forward)
+        float neutral[3] = {-eyeForwardM * s, eyeUpM, -eyeForwardM * c};
+        for (int i = 0; i < 3; i++) {
+            out[i] = re[i] - neutral[i];
+        }
     }
-    float s = std::sin(lastYawRad), c = std::cos(lastYawRad);
 
-    // R*e = up * (second column of R) - forward * (third column of R)
-    float re[3];
-    re[0] = eyeUpM * 2.f * (qx * qy - qw * qz) - eyeForwardM * 2.f * (qx * qz + qw * qy);
-    re[1] = eyeUpM * (1.f - 2.f * (qx * qx + qz * qz)) - eyeForwardM * 2.f * (qy * qz - qw * qx);
-    re[2] = eyeUpM * 2.f * (qy * qz + qw * qx) - eyeForwardM * (1.f - 2.f * (qx * qx + qy * qy));
+}   // namespace phonevr
 
-    // Ry(yaw)*e for e = (0, up, -forward)
-    float neutral[3] = {-eyeForwardM * s, eyeUpM, -eyeForwardM * c};
-    for (int i = 0; i < 3; i++) {
-        out[i] = re[i] - neutral[i];
-    }
-}
-
-}  // namespace phonevr
-
-#endif  // PHONEVR_NECK_MODEL_H
+#endif   // PHONEVR_NECK_MODEL_H

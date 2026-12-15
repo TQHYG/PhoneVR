@@ -1,9 +1,9 @@
 #include "alvr_client_core.h"
 #include "arcore_c_api.h"
 #include "cardboard.h"
-#include <GLES3/gl3.h>
-#include <GLES2/gl2ext.h>
 #include <EGL/egl.h>
+#include <GLES2/gl2ext.h>
+#include <GLES3/gl3.h>
 #include <algorithm>
 #include <android/log.h>
 #include <cmath>
@@ -22,11 +22,11 @@
 #include "passthrough_compositor.h"
 #include "utils.h"
 
-
 #ifndef LOG
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "ALVR_EGLCHK", __VA_ARGS__)
 #endif
-#define EGLCHK(where) LOG("EGLCHK " where " ctx=%p surf=%p", eglGetCurrentContext(), eglGetCurrentSurface(EGL_DRAW))
+#define EGLCHK(where)                                                                              \
+    LOG("EGLCHK " where " ctx=%p surf=%p", eglGetCurrentContext(), eglGetCurrentSurface(EGL_DRAW))
 
 struct EglStateGuard {
     EGLDisplay dpy = eglGetCurrentDisplay();
@@ -70,13 +70,12 @@ static bool g_decoderCreated = false;
 
 // alvr_*_opengl() calls in this ALVR version can leave the thread with no current EGL context.
 // Run them under a guard so the app's context/surface is rebound right after each call.
-#define ALVR_GL_CALL(call)                \
-    do {                                  \
-        drainGlErrors(#call);             \
-        EglStateGuard _eglGuard;          \
-        call;                             \
+#define ALVR_GL_CALL(call)                                                                         \
+    do {                                                                                           \
+        drainGlErrors(#call);                                                                      \
+        EglStateGuard _eglGuard;                                                                   \
+        call;                                                                                      \
     } while (0)
-
 
 uint64_t HEAD_ID = alvr_path_string_to_id("/user/head");
 
@@ -110,7 +109,7 @@ constexpr bool ENABLE_UPSCALING = true;
 // Default; the app's Settings screen can change it (see setLowLatencyDecoderNative). Turning it
 // off gives a baseline to compare against, or a fallback if a phone's decoder misbehaves.
 constexpr bool LOW_LATENCY_DECODER = true;
-constexpr float UPSCALING_MAX_FACTOR = 3.0f;  // the same limit as ALVR's own slider
+constexpr float UPSCALING_MAX_FACTOR = 3.0f;   // the same limit as ALVR's own slider
 // Same defaults as ALVR's own settings.
 constexpr bool UPSCALING_EDGE_DIRECTION = true;
 constexpr float UPSCALING_EDGE_THRESHOLD = 4.0f;
@@ -235,7 +234,7 @@ struct NativeContext {
     phonevr::HeadSensorSource headSensors;
     phonevr::MagYawDriftCorrector magCorrector;
     uint64_t lastHeadFilterResetCount = 0;
-    float neckLastYawRad = 0.f;  // heading held while looking straight up/down; under poseMutex
+    float neckLastYawRad = 0.f;   // heading held while looking straight up/down; under poseMutex
     CardboardLensDistortion *lensDistortion = nullptr;
     CardboardDistortionRenderer *distortionRenderer = nullptr;
 
@@ -248,9 +247,10 @@ struct NativeContext {
     int heightMode = ARCORE_HEIGHT_MODE;
     bool upscalingEnabled = ENABLE_UPSCALING;
     bool qcomLowLatencyDecoder = LOW_LATENCY_DECODER;
-    bool androidLowLatencyDecoder = false;  // only set on Android 11+ (see setLowLatencyDecoderNative)
-    bool arSessionRunning = false;  // ArSession_resume() done and not yet paused; under arMutex
-    int videoFramesSeen = 0;        // decoded frames since the stream started (render thread)
+    bool androidLowLatencyDecoder =
+        false;                       // only set on Android 11+ (see setLowLatencyDecoderNative)
+    bool arSessionRunning = false;   // ArSession_resume() done and not yet paused; under arMutex
+    int videoFramesSeen = 0;         // decoded frames since the stream started (render thread)
     ArSession *arSession = nullptr;
     ArFrame *arFrame = nullptr;
     // Anchor on the lowest horizontal plane found so far (taken to be the floor). An anchor keeps
@@ -259,7 +259,7 @@ struct NativeContext {
     // Mode 2: how far above the floor ARCore's origin is, eased toward the measured value.
     float floorOffsetM = ARCORE_ASSUMED_START_HEIGHT_M;
     uint64_t lastFloorBlendNs = 0;
-    GLuint arTexture = 0;  // GL_TEXTURE_EXTERNAL_OES: ARCore writes the camera image into it
+    GLuint arTexture = 0;   // GL_TEXTURE_EXTERNAL_OES: ARCore writes the camera image into it
     std::mutex arMutex;
     // Camera image for passthrough (render thread only).
     int displayRotation = DEFAULT_DISPLAY_ROTATION;
@@ -274,7 +274,7 @@ struct NativeContext {
     phonevr::PassthroughCompositor passthrough;
     float passthroughZoom = PASSTHROUGH_ZOOM;
     float passthroughShiftDown = PASSTHROUGH_SHIFT_DOWN;
-    int lastPassthroughMode = -1;    // for logging changes
+    int lastPassthroughMode = -1;   // for logging changes
 
     // Pose state written by the render thread (updateARCoreTracking) and read by any thread
     // that calls getPose(), for example the input thread. Guarded by poseMutex.
@@ -284,7 +284,7 @@ struct NativeContext {
     // Yaw (rotation about the world's up axis) added to Cardboard's orientation, in radians.
     float yawCorrectionRad = 0.f;
     uint64_t lastCorrectionNs = 0;
-    uint64_t disagreeSinceNs = 0;  // when ARCore started disagreeing with the correction, or 0
+    uint64_t disagreeSinceNs = 0;   // when ARCore started disagreeing with the correction, or 0
 
     int screenWidth = 0;
     int screenHeight = 0;
@@ -509,8 +509,13 @@ AlvrPose getPose(uint64_t timestampNs) {
             }
         } else if (NECK_MODEL_ENABLED && !CTX.arcoreEnabled) {
             float offset[3];
-            phonevr::neckModelOffset(orientation.x, orientation.y, orientation.z, orientation.w,
-                                     NECK_EYE_UP_M, NECK_EYE_FORWARD_M, CTX.neckLastYawRad,
+            phonevr::neckModelOffset(orientation.x,
+                                     orientation.y,
+                                     orientation.z,
+                                     orientation.w,
+                                     NECK_EYE_UP_M,
+                                     NECK_EYE_FORWARD_M,
+                                     CTX.neckLastYawRad,
                                      offset);
             for (int i = 0; i < 3; i++) {
                 pose.position[i] = offset[i];
@@ -597,9 +602,7 @@ static bool updateFloorAnchor(float *outFloorY) {
                         ArAnchor_release(CTX.arFloorAnchor);
                     }
                     CTX.arFloorAnchor = newAnchor;
-                    info("ARCore: floor %s at y=%.3f",
-                         haveFloor ? "lowered" : "found",
-                         planeY);
+                    info("ARCore: floor %s at y=%.3f", haveFloor ? "lowered" : "found", planeY);
                     floorY = planeY;
                     haveFloor = true;
                 }
@@ -653,23 +656,24 @@ static void stopARCoreSession(const char *why) {
 }
 
 // Converts a point of the screen as the app draws it (x right, y up, -1 to 1) into the screen
-// coordinates of the phone held in its natural portrait position, for ArFrame_transformCoordinates2d.
-// rotation is Surface.ROTATION_*: the phone turned counter-clockwise by 0, 90, 180, 270 degrees.
+// coordinates of the phone held in its natural portrait position, for
+// ArFrame_transformCoordinates2d. rotation is Surface.ROTATION_*: the phone turned
+// counter-clockwise by 0, 90, 180, 270 degrees.
 static void portraitFromScreen(int rotation, float x, float y, float *outX, float *outY) {
     switch (rotation) {
-    case 1:  // ROTATION_90: usual landscape
+    case 1:   // ROTATION_90: usual landscape
         *outX = y;
         *outY = -x;
         break;
-    case 2:  // ROTATION_180
+    case 2:   // ROTATION_180
         *outX = -x;
         *outY = -y;
         break;
-    case 3:  // ROTATION_270: reverse landscape
+    case 3:   // ROTATION_270: reverse landscape
         *outX = -y;
         *outY = x;
         break;
-    default:  // ROTATION_0
+    default:   // ROTATION_0
         *outX = x;
         *outY = y;
         break;
@@ -763,7 +767,8 @@ static void updateARCoreTracking() {
             float fx = 0.f, fy = 0.f;
             int32_t imageW = 0, imageH = 0;
             ArCameraIntrinsics_getFocalLength(CTX.arSession, CTX.arIntrinsics, &fx, &fy);
-            ArCameraIntrinsics_getImageDimensions(CTX.arSession, CTX.arIntrinsics, &imageW, &imageH);
+            ArCameraIntrinsics_getImageDimensions(
+                CTX.arSession, CTX.arIntrinsics, &imageW, &imageH);
             if (fx > 0.f && fy > 0.f && imageW > 0 && imageH > 0) {
                 const float halfTanX = 0.5f * (float) imageW / fx;
                 const float halfTanY = 0.5f * (float) imageH / fy;
@@ -822,7 +827,7 @@ static void updateARCoreTracking() {
             uint64_t blendDtNs = CTX.lastFloorBlendNs != 0 ? nowNs - CTX.lastFloorBlendNs : 0;
             if (blendDtNs > 0 && blendDtNs < ARCORE_MAX_CORRECTION_GAP_NS) {
                 float gain = 1.0f - std::exp(-((float) blendDtNs * 1e-9f) /
-                                              ARCORE_FLOOR_BLEND_TIME_CONSTANT_S);
+                                             ARCORE_FLOOR_BLEND_TIME_CONSTANT_S);
                 // ARCore's origin is -floorY above the floor.
                 CTX.floorOffsetM += (-floorY - CTX.floorOffsetM) * gain;
             }
@@ -835,8 +840,7 @@ static void updateARCoreTracking() {
     headY += ARCORE_HEIGHT_OFFSET_M;
 
     // How far apart are Cardboard and ARCore right now?
-    AlvrQuat cardboardOrientation =
-        cardboardOrientationAt(nowNs + ESTIMATED_PREDICTION_OFFSET_NS);
+    AlvrQuat cardboardOrientation = cardboardOrientationAt(nowNs + ESTIMATED_PREDICTION_OFFSET_NS);
     float magYawOffset = (float) CTX.magCorrector.yawOffsetRad();
     if (std::abs(magYawOffset) > 1e-6f) {
         cardboardOrientation =
@@ -857,10 +861,9 @@ static void updateARCoreTracking() {
         worldOffset = {-worldOffset.x, -worldOffset.y, -worldOffset.z, -worldOffset.w};
     }
     const float offsetComponents[3] = {worldOffset.x, worldOffset.y, worldOffset.z};
-    float measuredYawRad =
-        2.0f * std::atan2(offsetComponents[ARCORE_WORLD_UP_AXIS], worldOffset.w);
-    AlvrQuat tilt = normalizeQuat(
-        quatMultiply(quatInverse(worldYawQuat(measuredYawRad)), worldOffset));
+    float measuredYawRad = 2.0f * std::atan2(offsetComponents[ARCORE_WORLD_UP_AXIS], worldOffset.w);
+    AlvrQuat tilt =
+        normalizeQuat(quatMultiply(quatInverse(worldYawQuat(measuredYawRad)), worldOffset));
     float tiltDeg = quatAngleDegrees(tilt);
     float yawOffsetDeg = measuredYawRad * 180.0f / (float) M_PI;
 
@@ -930,7 +933,9 @@ static void updateARCoreTracking() {
     if (reacquiring && !wasReacquiring) {
         info("ARCore: yaw disagreed for %.1f s (residual %.1f deg, offset %.1f deg); following "
              "ARCore's new yaw",
-             ARCORE_REACQUIRE_AFTER_S, residualDeg, yawOffsetDeg);
+             ARCORE_REACQUIRE_AFTER_S,
+             residualDeg,
+             yawOffsetDeg);
     }
     wasReacquiring = reacquiring;
 
@@ -939,9 +944,20 @@ static void updateARCoreTracking() {
         info("ARCore: tracking, position=(%.3f, %.3f, %.3f), floor %s (y=%.2f) | yaw offset from "
              "ARCore=%.2f deg, residual=%.2f deg (max %.2f), yaw correction=%.2f deg, tilt "
              "disagreement=%.2f deg (max %.2f), last second: %d accepted, %d rejected%s",
-             raw[4], headY, raw[6], floorKnown ? "known" : "unknown", floorY, yawOffsetDeg,
-             residualDeg, maxResidualDeg, correctionDeg, tiltDeg, maxTiltDeg, acceptedCount,
-             rejectedCount, reacquiring ? ", RE-ACQUIRING" : "");
+             raw[4],
+             headY,
+             raw[6],
+             floorKnown ? "known" : "unknown",
+             floorY,
+             yawOffsetDeg,
+             residualDeg,
+             maxResidualDeg,
+             correctionDeg,
+             tiltDeg,
+             maxTiltDeg,
+             acceptedCount,
+             rejectedCount,
+             reacquiring ? ", RE-ACQUIRING" : "");
         acceptedCount = 0;
         rejectedCount = 0;
         maxResidualDeg = 0.0f;
@@ -987,9 +1003,17 @@ static void logHeadFilterCheck(uint64_t nowNs) {
     phonevr::MagYawDriftCorrector::Status ms = CTX.magCorrector.status();
     info("HeadFilter: tilt diff vs Cardboard %.2f deg, yaw diff %.1f deg | gyro bias (deg/s) "
          "%.3f %.3f %.3f%s | magDrift=%s offset=%.2f deg |B|=%.1f uT acc=%d healthy=%d",
-         upVectorAngleDeg(own, cardboard), yawDiffDeg, d.biasDps[0], d.biasDps[1], d.biasDps[2],
-         d.biasReady ? "" : " (not measured yet: hold still)", ms.enabled ? "on" : "off",
-         ms.yawOffsetDeg, ms.fieldUt, ms.accuracy, ms.fieldHealthy ? 1 : 0);
+         upVectorAngleDeg(own, cardboard),
+         yawDiffDeg,
+         d.biasDps[0],
+         d.biasDps[1],
+         d.biasDps[2],
+         d.biasReady ? "" : " (not measured yet: hold still)",
+         ms.enabled ? "on" : "off",
+         ms.yawOffsetDeg,
+         ms.fieldUt,
+         ms.accuracy,
+         ms.fieldHealthy ? 1 : 0);
 }
 
 static void notifyStreamingStateChanged(JNIEnv *env, bool streaming) {
@@ -1026,8 +1050,13 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
     return JNI_VERSION_1_6;
 }
 
-extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initializeNative(
-    JNIEnv *env, jobject obj, jint screenWidth, jint screenHeight, jfloat refreshRate,jboolean enableARCore) {
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_initializeNative(JNIEnv *env,
+                                                         jobject obj,
+                                                         jint screenWidth,
+                                                         jint screenHeight,
+                                                         jfloat refreshRate,
+                                                         jboolean enableARCore) {
     CTX.javaContext = env->NewGlobalRef(obj);
     jclass activityClass = env->GetObjectClass(obj);
     if (activityClass != nullptr) {
@@ -1041,8 +1070,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initia
     }
     info("initializeNative: enableARCore=%d", (int) enableARCore);
 
-    uint32_t viewWidth = (std::max(screenWidth, screenHeight) / 2) & ~15u;  // multiple of 16
-    uint32_t viewHeight = std::min(screenWidth, screenHeight) & ~7u;        // multiple of 8
+    uint32_t viewWidth = (std::max(screenWidth, screenHeight) / 2) & ~15u;   // multiple of 16
+    uint32_t viewHeight = std::min(screenWidth, screenHeight) & ~7u;         // multiple of 8
 
     // Route the Rust library's log output (including the reason for its aborts) to logcat.
     alvr_initialize_logging();
@@ -1088,8 +1117,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initia
 
         // Explicitly disable everything we don't need, to preserve CPU and battery.
         ArConfig_setDepthMode(CTX.arSession, arConfig, AR_DEPTH_MODE_DISABLED);
-        ArConfig_setLightEstimationMode(
-            CTX.arSession, arConfig, AR_LIGHT_ESTIMATION_MODE_DISABLED);
+        ArConfig_setLightEstimationMode(CTX.arSession, arConfig, AR_LIGHT_ESTIMATION_MODE_DISABLED);
         ArConfig_setPlaneFindingMode(
             CTX.arSession, arConfig, AR_PLANE_FINDING_MODE_HORIZONTAL_AND_VERTICAL);
         ArConfig_setCloudAnchorMode(CTX.arSession, arConfig, AR_CLOUD_ANCHOR_MODE_DISABLED);
@@ -1122,11 +1150,8 @@ Java_viritualisres_phonevr_ALVRActivity_setStreamFovScaleNative(JNIEnv *, jobjec
     info("Setting: stream FOV scale %.2f", CTX.streamFovScale);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_viritualisres_phonevr_ALVRActivity_setPassthroughNative(JNIEnv *,
-                                                             jobject,
-                                                             jfloat zoom,
-                                                             jfloat shiftDown) {
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_setPassthroughNative(
+    JNIEnv *, jobject, jfloat zoom, jfloat shiftDown) {
     // Keep them in a sane range whatever was stored.
     CTX.passthroughZoom = std::min(4.0f, std::max(0.25f, (float) zoom));
     CTX.passthroughShiftDown = std::min(0.5f, std::max(-0.5f, (float) shiftDown));
@@ -1157,8 +1182,11 @@ Java_viritualisres_phonevr_ALVRActivity_setUpscalingNative(JNIEnv *, jobject, jb
 
 // qcomKey: the switch on the Settings screen. androidKey: the same switch, but already forced
 // off by the Java side on Android 10 and older, where the standard key does not exist.
-extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_setLowLatencyDecoderNative(
-    JNIEnv *, jobject, jboolean qcomKey, jboolean androidKey) {
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setLowLatencyDecoderNative(JNIEnv *,
+                                                                   jobject,
+                                                                   jboolean qcomKey,
+                                                                   jboolean androidKey) {
     CTX.qcomLowLatencyDecoder = (bool) qcomKey;
     CTX.androidLowLatencyDecoder = (bool) androidKey;
     info("Setting: low-latency decoder: Qualcomm key %s, Android key %s",
@@ -1208,8 +1236,9 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_onRota
     AlvrQuat raw6Dof = cardboardOrientationAt((uint64_t) timestampNs);
     double rawYaw = (double) facingYawRad(raw6Dof);
     double rawPitch = (double) facingPitchRad(raw6Dof);
-    double angularSpeed =
-        (USE_OWN_HEAD_FILTER && CTX.headFilter.ready()) ? CTX.headFilter.angularSpeedRadPerSec() : 0.0;
+    double angularSpeed = (USE_OWN_HEAD_FILTER && CTX.headFilter.ready())
+                              ? CTX.headFilter.angularSpeedRadPerSec()
+                              : 0.0;
 
     CTX.magCorrector.onRotationVectorYaw((double) magYawRad,
                                          (double) magPitchRad,
@@ -1224,8 +1253,8 @@ Java_viritualisres_phonevr_ALVRActivity_getMagYawOffsetDegNative(JNIEnv *, jobje
     return (jfloat) CTX.magCorrector.status().yawOffsetDeg;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_viritualisres_phonevr_ALVRActivity_recenterNative(JNIEnv *, jobject) {
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_recenterNative(JNIEnv *,
+                                                                                         jobject) {
     CTX.headFilter.recenter();
     if (CTX.headTracker != nullptr) {
         CardboardHeadTracker_recenter(CTX.headTracker);
@@ -1301,7 +1330,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_resume
 
     CTX.running = true;
     alvr_resume();
-    
+
     // at the start of renderNative, right after alvr_resume(...), and right before the final draw:
     LOG("EGLCHK ctx=%p surf=%p", eglGetCurrentContext(), eglGetCurrentSurface(EGL_DRAW));
     EGLCHK("after alvr_resume()");
@@ -1383,8 +1412,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
             CardboardMesh mesh;
             CardboardLensDistortion_getDistortionMesh(
                 CTX.lensDistortion, (CardboardEye) eye, &mesh);
-            CardboardDistortionRenderer_setMesh(
-                CTX.distortionRenderer, &mesh, (CardboardEye) eye);
+            CardboardDistortionRenderer_setMesh(CTX.distortionRenderer, &mesh, (CardboardEye) eye);
 
             float matrix[16] = {};
             CardboardLensDistortion_getEyeFromHeadMatrix(
@@ -1540,7 +1568,7 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                 float wantW = (float) (CTX.screenWidth / 2) / (float) started.view_width;
                 float wantH = (float) CTX.screenHeight / (float) started.view_height;
                 float want = std::min(wantW, wantH);
-                if (want >= 1.05f) {  // stream is clearly smaller than the display
+                if (want >= 1.05f) {   // stream is clearly smaller than the display
                     upscaleFactor = std::min(want, UPSCALING_MAX_FACTOR);
                 }
             }
@@ -1579,7 +1607,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
 
             if (PASSTHROUGH_ENABLED && CTX.arcoreEnabled) {
                 if (CTX.passthrough.init((int) targetWidth, (int) targetHeight)) {
-                    info("Passthrough: compositor ready (%ux%u per eye)", targetWidth, targetHeight);
+                    info(
+                        "Passthrough: compositor ready (%ux%u per eye)", targetWidth, targetHeight);
                 } else {
                     info("Passthrough: compositor could not start (needs GL_OES_EGL_image_external_"
                          "essl3); passthrough will not show");
@@ -1636,7 +1665,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                 alvr_get_decoder_config(configBuffer.data());
 
                 // false = use the phone's hardware decoder. true forces ALVR's software decoder,
-                // which cannot be created on some phones (creating it then hangs), so leave it false.
+                // which cannot be created on some phones (creating it then hangs), so leave it
+                // false.
                 constexpr bool FORCE_SOFTWARE_DECODER = false;
 
                 // Same options the stock ALVR client gets from the server's defaults.
@@ -1678,8 +1708,10 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
 
                 info("ALVR Poll Event: ALVR_EVENT_DECODER_CONFIG, codec=%d, config bytes=%llu, "
                      "software=%d, options=%llu",
-                     (int) decoderConfig.codec, (unsigned long long) configSize,
-                     (int) FORCE_SOFTWARE_DECODER, (unsigned long long) optionCount);
+                     (int) decoderConfig.codec,
+                     (unsigned long long) configSize,
+                     (int) FORCE_SOFTWARE_DECODER,
+                     (unsigned long long) optionCount);
                 // The saved frame belongs to the previous decoder, if there was one.
                 CTX.lastStreamBuffer = nullptr;
                 alvr_create_decoder(decoderConfig);
@@ -1785,9 +1817,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
         AlvrStreamViewParams streamViewParams[2] = {};
         for (int eye = 0; eye < 2; eye++) {
             streamViewParams[eye].swapchain_index = 0;
-            streamViewParams[eye].reprojection_rotation =
-                alvr_rotation_delta(metadata.view_params[eye].pose.orientation,
-                                     currentPose.orientation);
+            streamViewParams[eye].reprojection_rotation = alvr_rotation_delta(
+                metadata.view_params[eye].pose.orientation, currentPose.orientation);
             streamViewParams[eye].fov = metadata.view_params[eye].fov;
         }
 
@@ -1824,9 +1855,9 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
             // unless the screen is less wide than the image, in which case it keeps the short side.
             float halfTanLong = CTX.cameraHalfTanLong;
             float halfTanShort = CTX.cameraHalfTanShort;
-            if (halfTanLong <= 0.f || halfTanShort <= 0.f) {  // ARCore has not said yet
+            if (halfTanLong <= 0.f || halfTanShort <= 0.f) {   // ARCore has not said yet
                 halfTanLong = std::tan(PASSTHROUGH_CAMERA_HFOV_DEG * (float) M_PI / 360.0f);
-                halfTanShort = halfTanLong * 0.75f;  // 4:3
+                halfTanShort = halfTanLong * 0.75f;   // 4:3
             }
             const float screenAspect = (float) std::max(CTX.screenWidth, CTX.screenHeight) /
                                        (float) std::min(CTX.screenWidth, CTX.screenHeight);
